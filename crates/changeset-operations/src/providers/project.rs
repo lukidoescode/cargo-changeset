@@ -9,8 +9,7 @@ use changeset_project::{
 
 use crate::Result;
 use crate::traits::{
-    AdditionalPackageDiscoverer, ChangesetConfigLoader, ChangesetDirectoryProvider,
-    DependencyGraphProvider, ProjectDiscoverer,
+    AdditionalPackageDiscoverer, ChangesetDirectoryProvider, DependencyGraphProvider, ProjectLoader,
 };
 
 pub struct FileSystemProjectProvider;
@@ -28,13 +27,11 @@ impl Default for FileSystemProjectProvider {
     }
 }
 
-impl ProjectDiscoverer for FileSystemProjectProvider {
+impl ProjectLoader for FileSystemProjectProvider {
     fn discover_project(&self, start_path: &Path) -> Result<CargoProject> {
         Ok(discover_project(start_path)?)
     }
-}
 
-impl ChangesetConfigLoader for FileSystemProjectProvider {
     fn load_configs(
         &self,
         project: &CargoProject,

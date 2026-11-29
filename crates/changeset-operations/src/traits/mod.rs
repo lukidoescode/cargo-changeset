@@ -40,8 +40,7 @@ pub use manifest_writer::{
     ManifestVersionWriter, WorkspaceVersionManager,
 };
 pub use project::{
-    AdditionalPackageDiscoverer, ChangesetConfigLoader, ChangesetDirectoryProvider,
-    DependencyGraphProvider, ProjectDiscoverer,
+    AdditionalPackageDiscoverer, ChangesetDirectoryProvider, DependencyGraphProvider, ProjectLoader,
 };
 pub use release_state_io::ReleaseStateIO;
 pub use version_tracking_dependency_writer::VersionTrackingDependencyWriter;

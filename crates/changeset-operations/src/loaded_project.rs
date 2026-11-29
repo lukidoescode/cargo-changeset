@@ -5,7 +5,7 @@ use changeset_project::{CargoProject, PackageChangesetConfig, RootChangesetConfi
 use gset::Getset;
 
 use crate::Result;
-use crate::traits::{ChangesetConfigLoader, ProjectDiscoverer};
+use crate::traits::ProjectLoader;
 
 #[derive(Debug, Getset)]
 pub struct LoadedProject {
@@ -37,10 +37,7 @@ impl LoadedProject {
     ///
     /// Returns an error if no project can be found from `start_path` or if its
     /// configuration cannot be loaded.
-    pub fn load<P>(provider: &P, start_path: &Path) -> Result<Self>
-    where
-        P: ProjectDiscoverer + ChangesetConfigLoader,
-    {
+    pub fn load<P: ProjectLoader>(provider: &P, start_path: &Path) -> Result<Self> {
         let project = provider.discover_project(start_path)?;
         let (root_config, package_configs) = provider.load_configs(&project)?;
         Ok(Self::new(project, root_config, package_configs))
@@ -69,7 +66,7 @@ mod tests {
 
     use super::LoadedProject;
     use crate::OperationError;
-    use crate::traits::{ChangesetConfigLoader, ProjectDiscoverer};
+    use crate::traits::ProjectLoader;
 
     #[derive(Default)]
     struct StubProvider {
@@ -77,7 +74,7 @@ mod tests {
         fail_config_loading: bool,
     }
 
-    impl ProjectDiscoverer for StubProvider {
+    impl ProjectLoader for StubProvider {
         fn discover_project(&self, start_path: &Path) -> crate::Result<CargoProject> {
             if self.fail_discovery {
                 return Err(OperationError::EmptyProject(start_path.to_path_buf()));
@@ -92,9 +89,7 @@ mod tests {
                 )],
             ))
         }
-    }
 
-    impl ChangesetConfigLoader for StubProvider {
         fn load_configs(
             &self,
             project: &CargoProject,

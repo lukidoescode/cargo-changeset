@@ -20,15 +20,15 @@ use changeset_core::VersionTrackingDependency;
 use crate::traits::{
     AdditionalPackageConfigWriter, AdditionalPackageDiscoverer, AdditionalPackageField,
     AdditionalPackageInteractionProvider, BumpSelection, CategorySelection, ChangelogSettingsInput,
-    ChangelogWriteResult, ChangelogWriter, ChangesetConfigLoader, ChangesetDirectoryProvider,
-    ChangesetReader, ChangesetWriter, DependencyGraphProvider, DescriptionInput,
-    ExternalManifestVersionReader, ExternalManifestVersionWriter, FilteringSettingsInput,
-    GitCommitProvider, GitDiffProvider, GitSettingsInput, GitStagingProvider, GitStatusProvider,
-    GitTagProvider, GitWorkdirDiffProvider, GraduationAction, GraduationInteractionProvider,
+    ChangelogWriteResult, ChangelogWriter, ChangesetDirectoryProvider, ChangesetReader,
+    ChangesetWriter, DependencyGraphProvider, DescriptionInput, ExternalManifestVersionReader,
+    ExternalManifestVersionWriter, FilteringSettingsInput, GitCommitProvider, GitDiffProvider,
+    GitSettingsInput, GitStagingProvider, GitStatusProvider, GitTagProvider,
+    GitWorkdirDiffProvider, GraduationAction, GraduationInteractionProvider,
     InheritedVersionChecker, InitInteractionProvider, InteractionProvider, LockfileUpdater,
     ManifestDependencyWriter, ManifestMetadataWriter, ManifestSnapshotIO, ManifestVersionWriter,
     MenuSelection, PackageSelection, PrereleaseAction, PrereleaseInteractionProvider,
-    ProjectContext, ProjectDiscoverer, ReleaseStateIO, VersionSettingsInput,
+    ProjectContext, ProjectLoader, ReleaseStateIO, VersionSettingsInput,
     VersionTrackingDependencyWriter, WorkspaceVersionManager,
 };
 
@@ -156,13 +156,11 @@ impl MockProjectProvider {
     }
 }
 
-impl ProjectDiscoverer for MockProjectProvider {
+impl ProjectLoader for MockProjectProvider {
     fn discover_project(&self, _start_path: &Path) -> Result<CargoProject> {
         Ok(self.project.clone())
     }
-}
 
-impl ChangesetConfigLoader for MockProjectProvider {
     fn load_configs(
         &self,
         _project: &CargoProject,

@@ -8,14 +8,12 @@ use changeset_project::{
 
 use crate::Result;
 
-pub trait ProjectDiscoverer: Send + Sync {
+pub trait ProjectLoader: Send + Sync {
     /// # Errors
     ///
     /// Returns an error if no project can be found from the given path.
     fn discover_project(&self, start_path: &Path) -> Result<CargoProject>;
-}
 
-pub trait ChangesetConfigLoader: Send + Sync {
     /// # Errors
     ///
     /// Returns an error if the configuration files cannot be loaded.
