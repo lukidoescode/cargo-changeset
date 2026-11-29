@@ -1213,7 +1213,7 @@ mod interactive_init_tests {
                 Keep changeset files after release? yes
                 Select tag format:
                 > version-only - Tags like v1.0.0
-                  crate-prefixed - Tags like crate-name@1.0.0"},
+                  crate-prefixed - Tags like crate-name@v1.0.0 (always used for workspaces)"},
         );
         session.confirm();
 
@@ -1412,7 +1412,7 @@ mod interactive_init_tests {
                 Keep changeset files after release? no
                 Select tag format:
                 > version-only - Tags like v1.0.0
-                  crate-prefixed - Tags like crate-name@1.0.0"},
+                  crate-prefixed - Tags like crate-name@v1.0.0 (always used for workspaces)"},
         );
         session.confirm();
 
@@ -2154,7 +2154,7 @@ mod interactive_init_tests {
                 Keep changeset files after release? no
                 Select tag format:
                   version-only - Tags like v1.0.0
-                > crate-prefixed - Tags like crate-name@1.0.0"},
+                > crate-prefixed - Tags like crate-name@v1.0.0 (always used for workspaces)"},
         );
         session.select_item(0);
 

@@ -2,10 +2,10 @@ use std::fs;
 use std::process::Command;
 
 use changeset_test_helpers::changesets::{write_changeset, write_multi_changeset};
-use changeset_test_helpers::git::{git_add_and_commit, init_git_repo};
+use changeset_test_helpers::git::{add_git_remote, git_add_and_commit, init_git_repo};
 use changeset_test_helpers::workspaces::{
-    WorkspaceBuilder, add_helm_chart_config, create_workspace_with_cascade_chain,
-    create_workspace_with_circular_version_tracking,
+    WorkspaceBuilder, add_helm_chart_config, append_to_cargo_toml,
+    create_workspace_with_cascade_chain, create_workspace_with_circular_version_tracking,
     create_workspace_with_deeply_nested_json_field, create_workspace_with_duplicate_dependency,
     create_workspace_with_helm_chart, create_workspace_with_invalid_version_field_path,
     create_workspace_with_json_extra_fields, create_workspace_with_multiple_deps_on_same_crate,
@@ -948,5 +948,46 @@ fn release_dry_run_convert_lists_inherited_crates() {
         read_manifests(),
         manifests_before,
         "dry run should leave all manifests unchanged"
+    );
+}
+
+#[test]
+fn release_comparison_links_use_configured_crate_prefixed_tags() {
+    let workspace = WorkspaceBuilder::single_package("my-crate", "1.0.0")
+        .with_git()
+        .with_changeset_dir()
+        .build();
+    append_to_cargo_toml(
+        &workspace,
+        "\n[package.metadata.changeset]\ntag-format = \"crate-prefixed\"\n",
+    );
+    add_git_remote(&workspace, "origin", "https://github.com/owner/repo");
+    write_changeset(&workspace, "fix.md", "my-crate", "patch", "Fix a bug");
+    git_add_and_commit(&workspace, "Configure tag format and add changeset");
+
+    assert_cmd::cargo::cargo_bin_cmd!("cargo-changeset")
+        .arg("release")
+        .current_dir(workspace.path())
+        .assert()
+        .success();
+
+    let changelog = fs::read_to_string(workspace.path().join("CHANGELOG.md"))
+        .expect("failed to read CHANGELOG.md");
+    assert!(
+        changelog.contains(
+            "[1.0.1]: https://github.com/owner/repo/compare/my-crate@v1.0.0...my-crate@v1.0.1"
+        ),
+        "expected crate-prefixed comparison link, got:\n{changelog}"
+    );
+
+    let tags = Command::new("git")
+        .args(["tag", "--list"])
+        .current_dir(workspace.path())
+        .output()
+        .expect("failed to list git tags");
+    let tag_list = String::from_utf8_lossy(&tags.stdout);
+    assert!(
+        tag_list.lines().any(|tag| tag == "my-crate@v1.0.1"),
+        "expected tag my-crate@v1.0.1, got:\n{tag_list}"
     );
 }

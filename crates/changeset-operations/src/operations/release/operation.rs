@@ -96,18 +96,18 @@ where
 
     fn generate_changelog_updates(
         &self,
-        project_root: &Path,
-        changelog_config: &changeset_changelog::ChangelogConfig,
+        context: &ReleaseContext,
         strategy: &dyn super::changelog_strategy::ChangelogHandler,
         aggregator: &ChangesetAggregator,
         planned_releases: &[PackageVersion],
         package_lookup: &IndexMap<String, PackageInfo>,
     ) -> Result<Vec<ChangelogUpdate>> {
         let today = Local::now().date_naive();
+        let project_root = context.project.root();
         let repo_info = super::loading::resolve_repo_info(
             self.git_provider.as_ref(),
             project_root,
-            changelog_config,
+            context.root_config.changelog_config(),
         )?;
         let ctx = super::changelog_strategy::ChangelogGenerateContext {
             project_root,
@@ -115,6 +115,7 @@ where
             planned_releases,
             package_lookup,
             repo_info: repo_info.as_ref(),
+            tag_namer: context.tag_namer,
             today,
             changelog_writer: self.changelog_writer.as_ref(),
         };
@@ -383,8 +384,7 @@ where
                 &package_lookup,
             )?;
             let updates = self.generate_changelog_updates(
-                context.project.root(),
-                context.root_config.changelog_config(),
+                context,
                 strategy.as_ref(),
                 &aggregator,
                 &planned_releases,

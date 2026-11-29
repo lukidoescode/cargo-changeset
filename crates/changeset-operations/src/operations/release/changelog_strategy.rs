@@ -6,12 +6,19 @@ use chrono::NaiveDate;
 use indexmap::IndexMap;
 use semver::Version;
 
+use super::tag_naming::ReleaseTagNamer;
 use super::types::{ChangelogFileState, ChangelogUpdate};
 use crate::Result;
 use crate::error::OperationError;
 use crate::operations::changelog_aggregation::ChangesetAggregator;
 use crate::traits::{ChangelogWriteResult, ChangelogWriter};
 use crate::types::PackageVersion;
+
+pub(super) trait ChangelogHandler {
+    fn capture_state(&self, ctx: &ChangelogCaptureContext<'_>) -> Result<Vec<ChangelogFileState>>;
+
+    fn generate_updates(&self, ctx: &ChangelogGenerateContext<'_>) -> Result<Vec<ChangelogUpdate>>;
+}
 
 pub(super) struct ChangelogCaptureContext<'a> {
     pub(super) project_root: &'a Path,
@@ -26,25 +33,19 @@ pub(super) struct ChangelogGenerateContext<'a> {
     pub(super) planned_releases: &'a [PackageVersion],
     pub(super) package_lookup: &'a IndexMap<String, PackageInfo>,
     pub(super) repo_info: Option<&'a RepositoryInfo>,
+    pub(super) tag_namer: &'a dyn ReleaseTagNamer,
     pub(super) today: NaiveDate,
     pub(super) changelog_writer: &'a dyn ChangelogWriter,
 }
 
-pub(super) trait ChangelogHandler {
-    fn capture_state(&self, ctx: &ChangelogCaptureContext<'_>) -> Result<Vec<ChangelogFileState>>;
-
-    fn generate_updates(&self, ctx: &ChangelogGenerateContext<'_>) -> Result<Vec<ChangelogUpdate>>;
-}
-
 struct RootChangelogStrategy;
-struct PerPackageChangelogStrategy;
 
 impl ChangelogHandler for RootChangelogStrategy {
     fn capture_state(&self, ctx: &ChangelogCaptureContext<'_>) -> Result<Vec<ChangelogFileState>> {
         let mut backups = Vec::new();
         let changelog_path = ctx.project_root.join("CHANGELOG.md");
 
-        if max_planned_version(ctx.planned_releases).is_some() {
+        if !ctx.planned_releases.is_empty() {
             let file_existed = ctx.changelog_writer.changelog_exists(&changelog_path);
             let original_content = if file_existed {
                 Some(read_changelog_content(&changelog_path)?)
@@ -66,33 +67,38 @@ impl ChangelogHandler for RootChangelogStrategy {
         let mut changelog_updates = Vec::new();
         let changelog_path = ctx.project_root.join("CHANGELOG.md");
 
-        if let Some(version) = max_planned_version(ctx.planned_releases) {
+        if let Some(anchor) = anchor_release(ctx.planned_releases) {
             let packages: Vec<_> = ctx
                 .planned_releases
                 .iter()
                 .map(|r| (r.name().clone(), r.new_version().clone()))
                 .collect();
 
-            if let Some(release) = ctx
-                .aggregator
-                .build_root_release(&version, ctx.today, &packages)
+            if let Some(release) =
+                ctx.aggregator
+                    .build_root_release(anchor.new_version(), ctx.today, &packages)
             {
-                let previous_tag = max_current_version(ctx.planned_releases).map(|v| v.to_string());
+                let link = comparison_url(ctx, anchor);
 
                 let result = ctx.changelog_writer.write_release(
                     &changelog_path,
                     &release,
-                    ctx.repo_info,
-                    previous_tag.as_deref(),
+                    link.as_deref(),
                 )?;
 
-                changelog_updates.push(build_changelog_update(&result, version, None));
+                changelog_updates.push(build_changelog_update(
+                    &result,
+                    anchor.new_version().clone(),
+                    None,
+                ));
             }
         }
 
         Ok(changelog_updates)
     }
 }
+
+struct PerPackageChangelogStrategy;
 
 impl ChangelogHandler for PerPackageChangelogStrategy {
     fn capture_state(&self, ctx: &ChangelogCaptureContext<'_>) -> Result<Vec<ChangelogFileState>> {
@@ -131,13 +137,12 @@ impl ChangelogHandler for PerPackageChangelogStrategy {
                     release.new_version(),
                     ctx.today,
                 ) {
-                    let previous_version = release.current_version().to_string();
+                    let link = comparison_url(ctx, release);
 
                     let result = ctx.changelog_writer.write_release(
                         &changelog_path,
                         &version_release,
-                        ctx.repo_info,
-                        Some(&previous_version),
+                        link.as_deref(),
                     )?;
 
                     changelog_updates.push(build_changelog_update(
@@ -160,6 +165,22 @@ pub(super) fn strategy_for(location: ChangelogLocation) -> Box<dyn ChangelogHand
     }
 }
 
+fn comparison_url(ctx: &ChangelogGenerateContext<'_>, release: &PackageVersion) -> Option<String> {
+    let base_tag = ctx
+        .tag_namer
+        .tag_name(release.name(), release.current_version());
+    let target_tag = ctx
+        .tag_namer
+        .tag_name(release.name(), release.new_version());
+    ctx.repo_info?.comparison_url(&base_tag, &target_tag)
+}
+
+fn anchor_release(planned_releases: &[PackageVersion]) -> Option<&PackageVersion> {
+    planned_releases
+        .iter()
+        .max_by_key(|release| release.new_version())
+}
+
 fn read_changelog_content(path: &Path) -> Result<String> {
     std::fs::read_to_string(path).map_err(|source| OperationError::ChangelogFileRead {
         path: path.to_path_buf(),
@@ -175,26 +196,11 @@ fn build_changelog_update(
     ChangelogUpdate::new(result.path().clone(), package, version, result.created())
 }
 
-fn max_planned_version(planned_releases: &[PackageVersion]) -> Option<Version> {
-    planned_releases
-        .iter()
-        .map(PackageVersion::new_version)
-        .max()
-        .cloned()
-}
-
-fn max_current_version(planned_releases: &[PackageVersion]) -> Option<Version> {
-    planned_releases
-        .iter()
-        .map(PackageVersion::current_version)
-        .max()
-        .cloned()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::mocks::{MockChangelogWriter, make_changeset, make_package};
+    use crate::operations::release::tag_naming::{CratePrefixedTagNamer, VersionOnlyTagNamer};
     use changeset_core::BumpType;
 
     fn make_release(name: &str, from: &str, to: &str) -> PackageVersion {
@@ -261,6 +267,7 @@ mod tests {
                 planned_releases: &releases,
                 package_lookup: &lookup,
                 repo_info: None,
+                tag_namer: &VersionOnlyTagNamer,
                 today: chrono::NaiveDate::from_ymd_opt(2025, 1, 1).expect("valid date"),
                 changelog_writer: &writer,
             };
@@ -360,6 +367,7 @@ mod tests {
                 planned_releases: &releases,
                 package_lookup: &lookup,
                 repo_info: None,
+                tag_namer: &VersionOnlyTagNamer,
                 today: chrono::NaiveDate::from_ymd_opt(2025, 1, 1).expect("valid date"),
                 changelog_writer: &writer,
             };
@@ -385,6 +393,7 @@ mod tests {
                 planned_releases: &releases,
                 package_lookup: &lookup,
                 repo_info: None,
+                tag_namer: &VersionOnlyTagNamer,
                 today: chrono::NaiveDate::from_ymd_opt(2025, 1, 1).expect("valid date"),
                 changelog_writer: &writer,
             };
@@ -423,61 +432,198 @@ mod tests {
         }
     }
 
-    mod version_helpers {
+    mod anchor_release_tests {
         use super::*;
 
         #[test]
-        fn max_planned_version_empty_returns_none() {
-            assert!(max_planned_version(&[]).is_none());
+        fn anchor_release_empty_returns_none() {
+            assert!(anchor_release(&[]).is_none());
         }
 
         #[test]
-        fn max_planned_version_single_element() {
+        fn anchor_release_single_returns_that_release() {
             let releases = vec![make_release("crate-a", "1.0.0", "1.0.1")];
 
-            let result = max_planned_version(&releases);
+            let anchor = anchor_release(&releases).expect("anchor exists");
 
-            assert_eq!(result, Some("1.0.1".parse().expect("valid version")));
+            assert_eq!(anchor.name(), "crate-a");
         }
 
         #[test]
-        fn max_planned_version_multiple_returns_max() {
+        fn anchor_release_returns_release_with_max_new_version() {
             let releases = vec![
                 make_release("crate-a", "1.0.0", "1.0.1"),
                 make_release("crate-b", "2.0.0", "3.0.0"),
                 make_release("crate-c", "0.5.0", "0.6.0"),
             ];
 
-            let result = max_planned_version(&releases);
+            let anchor = anchor_release(&releases).expect("anchor exists");
 
-            assert_eq!(result, Some("3.0.0".parse().expect("valid version")));
+            assert_eq!(anchor.name(), "crate-b");
+            assert_eq!(anchor.current_version(), &Version::new(2, 0, 0));
+        }
+    }
+
+    mod comparison_link_tests {
+        use super::*;
+
+        fn today() -> NaiveDate {
+            NaiveDate::from_ymd_opt(2025, 1, 1).expect("valid date")
+        }
+
+        fn github_repo() -> RepositoryInfo {
+            RepositoryInfo::from_url("https://github.com/owner/repo").expect("valid url")
+        }
+
+        fn aggregator_for(packages: &[&str]) -> ChangesetAggregator {
+            let mut aggregator = ChangesetAggregator::new();
+            for package in packages {
+                aggregator.add_changeset(&make_changeset(package, BumpType::Patch, "Fix bug"));
+            }
+            aggregator
+        }
+
+        fn lookup_for(releases: &[PackageVersion]) -> IndexMap<String, PackageInfo> {
+            releases
+                .iter()
+                .map(|r| {
+                    let package = make_package(r.name(), &r.current_version().to_string());
+                    (r.name().clone(), package)
+                })
+                .collect()
         }
 
         #[test]
-        fn max_current_version_empty_returns_none() {
-            assert!(max_current_version(&[]).is_none());
+        fn root_strategy_links_use_tag_namer_for_single_package() -> anyhow::Result<()> {
+            let writer = MockChangelogWriter::new();
+            let releases = vec![make_release("my-crate", "1.0.0", "1.0.1")];
+            let aggregator = aggregator_for(&["my-crate"]);
+            let lookup = IndexMap::new();
+            let repo_info = github_repo();
+            let ctx = ChangelogGenerateContext {
+                project_root: Path::new("/project"),
+                aggregator: &aggregator,
+                planned_releases: &releases,
+                package_lookup: &lookup,
+                repo_info: Some(&repo_info),
+                tag_namer: &CratePrefixedTagNamer,
+                today: today(),
+                changelog_writer: &writer,
+            };
+
+            RootChangelogStrategy.generate_updates(&ctx)?;
+
+            assert_eq!(
+                writer.written_comparison_urls(),
+                vec![Some(
+                    "https://github.com/owner/repo/compare/my-crate@v1.0.0...my-crate@v1.0.1"
+                        .to_string()
+                )]
+            );
+            Ok(())
         }
 
         #[test]
-        fn max_current_version_single_element() {
-            let releases = vec![make_release("crate-a", "1.0.0", "1.0.1")];
+        fn root_strategy_links_anchor_on_highest_new_version() -> anyhow::Result<()> {
+            let writer = MockChangelogWriter::new();
+            let releases = vec![
+                make_release("a", "1.0.0", "1.0.1"),
+                make_release("b", "2.0.0", "2.1.0"),
+            ];
+            let aggregator = aggregator_for(&["a", "b"]);
+            let lookup = IndexMap::new();
+            let repo_info = github_repo();
+            let ctx = ChangelogGenerateContext {
+                project_root: Path::new("/project"),
+                aggregator: &aggregator,
+                planned_releases: &releases,
+                package_lookup: &lookup,
+                repo_info: Some(&repo_info),
+                tag_namer: &CratePrefixedTagNamer,
+                today: today(),
+                changelog_writer: &writer,
+            };
 
-            let result = max_current_version(&releases);
+            let updates = RootChangelogStrategy.generate_updates(&ctx)?;
 
-            assert_eq!(result, Some("1.0.0".parse().expect("valid version")));
+            assert_eq!(updates.len(), 1);
+            assert_eq!(updates[0].version(), &Version::new(2, 1, 0));
+            assert_eq!(
+                writer.written_comparison_urls(),
+                vec![Some(
+                    "https://github.com/owner/repo/compare/b@v2.0.0...b@v2.1.0".to_string()
+                )]
+            );
+            Ok(())
         }
 
         #[test]
-        fn max_current_version_multiple_returns_max() {
+        fn per_package_strategy_links_use_tag_namer() -> anyhow::Result<()> {
+            let writer = MockChangelogWriter::new();
             let releases = vec![
                 make_release("crate-a", "1.0.0", "1.0.1"),
-                make_release("crate-b", "2.0.0", "3.0.0"),
-                make_release("crate-c", "0.5.0", "0.6.0"),
+                make_release("crate-b", "0.3.0", "0.4.0"),
             ];
+            let aggregator = aggregator_for(&["crate-a", "crate-b"]);
+            let lookup = lookup_for(&releases);
+            let repo_info = github_repo();
+            let ctx = ChangelogGenerateContext {
+                project_root: Path::new("/project"),
+                aggregator: &aggregator,
+                planned_releases: &releases,
+                package_lookup: &lookup,
+                repo_info: Some(&repo_info),
+                tag_namer: &CratePrefixedTagNamer,
+                today: today(),
+                changelog_writer: &writer,
+            };
 
-            let result = max_current_version(&releases);
+            PerPackageChangelogStrategy.generate_updates(&ctx)?;
 
-            assert_eq!(result, Some("2.0.0".parse().expect("valid version")));
+            assert_eq!(
+                writer.written_comparison_urls(),
+                vec![
+                    Some(
+                        "https://github.com/owner/repo/compare/crate-a@v1.0.0...crate-a@v1.0.1"
+                            .to_string()
+                    ),
+                    Some(
+                        "https://github.com/owner/repo/compare/crate-b@v0.3.0...crate-b@v0.4.0"
+                            .to_string()
+                    ),
+                ]
+            );
+            Ok(())
+        }
+
+        #[test]
+        fn strategies_write_no_link_without_repository_info() -> anyhow::Result<()> {
+            let releases = vec![make_release("crate-a", "1.0.0", "1.0.1")];
+            let aggregator = aggregator_for(&["crate-a"]);
+            let lookup = lookup_for(&releases);
+
+            for location in [ChangelogLocation::Root, ChangelogLocation::PerPackage] {
+                let writer = MockChangelogWriter::new();
+                let ctx = ChangelogGenerateContext {
+                    project_root: Path::new("/project"),
+                    aggregator: &aggregator,
+                    planned_releases: &releases,
+                    package_lookup: &lookup,
+                    repo_info: None,
+                    tag_namer: &CratePrefixedTagNamer,
+                    today: today(),
+                    changelog_writer: &writer,
+                };
+
+                strategy_for(location).generate_updates(&ctx)?;
+
+                assert_eq!(
+                    writer.written_comparison_urls(),
+                    vec![None],
+                    "location {location:?}"
+                );
+            }
+            Ok(())
         }
     }
 }

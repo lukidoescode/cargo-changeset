@@ -175,6 +175,25 @@ fn create_tag(dir: &TempDir, tag_name: &str) {
         .expect("git tag");
 }
 
+fn add_git_remote(dir: &TempDir, name: &str, url: &str) {
+    let output = Command::new("git")
+        .args(["remote", "add", name, url])
+        .current_dir(dir.path())
+        .output()
+        .expect("git remote add");
+    assert!(
+        output.status.success(),
+        "git remote add failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn append_to_manifest(path: &Path, content: &str) {
+    let mut manifest = fs::read_to_string(path).expect("read manifest");
+    manifest.push_str(content);
+    fs::write(path, manifest).expect("write manifest");
+}
+
 fn git_log_count(dir: &TempDir) -> usize {
     let output = Command::new("git")
         .args(["rev-list", "--count", "HEAD"])
@@ -1279,4 +1298,96 @@ fn system_test_release_auto_bumps_dependents() {
         lib_changelog.contains("core"),
         "lib changelog should reference the updated dependency name"
     );
+}
+
+// =============================================================================
+// Comparison Link Tests
+// =============================================================================
+
+#[test]
+fn system_test_comparison_links_match_created_tags_single_package_crate_prefixed() {
+    let dir = create_single_package_project();
+    append_to_manifest(
+        &dir.path().join("Cargo.toml"),
+        "\n[package.metadata.changeset]\ntag-format = \"crate-prefixed\"\n",
+    );
+    init_git_repo(&dir);
+    add_git_remote(&dir, "origin", "https://github.com/owner/repo");
+    git_add_all(&dir);
+    git_commit(&dir, "Initial commit");
+
+    write_changeset(&dir, "fix.md", "my-crate", "patch", "Fix a bug");
+    git_add_all(&dir);
+    git_commit(&dir, "Add changeset");
+
+    let result = run_release_with_git(&dir, false, false, false).expect("release should succeed");
+    assert!(
+        matches!(result, ReleaseOutcome::Executed(_)),
+        "expected Executed outcome"
+    );
+
+    let changelog =
+        fs::read_to_string(dir.path().join("CHANGELOG.md")).expect("read root changelog");
+    assert!(
+        changelog.contains(
+            "[1.0.1]: https://github.com/owner/repo/compare/my-crate@v1.0.0...my-crate@v1.0.1"
+        ),
+        "expected crate-prefixed comparison link, got:\n{changelog}"
+    );
+
+    let tags = git_tags(&dir);
+    assert!(
+        tags.contains(&"my-crate@v1.0.1".to_string()),
+        "expected crate-prefixed tag, got: {tags:?}"
+    );
+}
+
+#[test]
+fn system_test_per_package_comparison_links_match_created_tags_in_workspace() {
+    let dir = create_workspace_project();
+    append_to_manifest(
+        &dir.path().join("Cargo.toml"),
+        "\n[workspace.metadata.changeset]\nchangelog = \"per-package\"\n",
+    );
+    init_git_repo(&dir);
+    add_git_remote(&dir, "origin", "https://github.com/owner/repo");
+    git_add_all(&dir);
+    git_commit(&dir, "Initial commit");
+
+    write_changeset(&dir, "feature-a.md", "crate-a", "minor", "Add feature to A");
+    write_changeset(&dir, "fix-b.md", "crate-b", "patch", "Fix bug in B");
+    git_add_all(&dir);
+    git_commit(&dir, "Add changesets");
+
+    let result = run_release_with_git(&dir, false, false, false).expect("release should succeed");
+    assert!(
+        matches!(result, ReleaseOutcome::Executed(_)),
+        "expected Executed outcome"
+    );
+
+    let expectations = [
+        (
+            "crates/crate-a/CHANGELOG.md",
+            "[1.1.0]: https://github.com/owner/repo/compare/crate-a@v1.0.0...crate-a@v1.1.0",
+            "crate-a@v1.1.0",
+        ),
+        (
+            "crates/crate-b/CHANGELOG.md",
+            "[2.0.1]: https://github.com/owner/repo/compare/crate-b@v2.0.0...crate-b@v2.0.1",
+            "crate-b@v2.0.1",
+        ),
+    ];
+    let tags = git_tags(&dir);
+    for (changelog_path, expected_link, expected_tag) in expectations {
+        let changelog =
+            fs::read_to_string(dir.path().join(changelog_path)).expect("read package changelog");
+        assert!(
+            changelog.contains(expected_link),
+            "expected {expected_link} in {changelog_path}, got:\n{changelog}"
+        );
+        assert!(
+            tags.contains(&expected_tag.to_string()),
+            "expected tag {expected_tag}, got: {tags:?}"
+        );
+    }
 }

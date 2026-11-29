@@ -307,7 +307,7 @@ fn build_init_plan(
 
 /// The tag format default varies by project type:
 /// - Single package: `version-only` (e.g., `v1.0.0`)
-/// - Workspace: `crate-prefixed` (e.g., `crate-name@1.0.0`)
+/// - Workspace: `crate-prefixed` (e.g., `crate-name@v1.0.0`)
 #[must_use]
 pub(crate) fn build_default_config(context: ProjectContext) -> InitConfig {
     let tag_format = if context.is_single_package {

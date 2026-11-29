@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 
-use changeset_changelog::{RepositoryInfo, VersionRelease};
+use changeset_changelog::VersionRelease;
 use changeset_core::{
     AdditionalPackageDeclaration, BumpType, ChangeCategory, Changeset, ManifestFormat, PackageInfo,
 };
@@ -1391,6 +1391,7 @@ impl_arc_delegation! {
 
 pub struct MockChangelogWriter {
     written: Mutex<Vec<(PathBuf, VersionRelease)>>,
+    comparison_urls: Mutex<Vec<Option<String>>>,
     existing_changelogs: HashSet<PathBuf>,
 }
 
@@ -1399,6 +1400,7 @@ impl MockChangelogWriter {
     pub fn new() -> Self {
         Self {
             written: Mutex::new(Vec::new()),
+            comparison_urls: Mutex::new(Vec::new()),
             existing_changelogs: HashSet::new(),
         }
     }
@@ -1413,6 +1415,11 @@ impl MockChangelogWriter {
     pub fn written_releases(&self) -> Vec<(PathBuf, VersionRelease)> {
         self.written.lock().expect("lock poisoned").clone()
     }
+
+    #[must_use]
+    pub fn written_comparison_urls(&self) -> Vec<Option<String>> {
+        self.comparison_urls.lock().expect("lock poisoned").clone()
+    }
 }
 
 impl Default for MockChangelogWriter {
@@ -1425,6 +1432,9 @@ impl Clone for MockChangelogWriter {
     fn clone(&self) -> Self {
         Self {
             written: Mutex::new(self.written.lock().expect("lock poisoned").clone()),
+            comparison_urls: Mutex::new(
+                self.comparison_urls.lock().expect("lock poisoned").clone(),
+            ),
             existing_changelogs: self.existing_changelogs.clone(),
         }
     }
@@ -1435,8 +1445,7 @@ impl ChangelogWriter for MockChangelogWriter {
         &self,
         changelog_path: &Path,
         release: &VersionRelease,
-        _repo_info: Option<&RepositoryInfo>,
-        _previous_version: Option<&str>,
+        comparison_url: Option<&str>,
     ) -> Result<ChangelogWriteResult> {
         let created = !self.existing_changelogs.contains(changelog_path);
 
@@ -1444,6 +1453,10 @@ impl ChangelogWriter for MockChangelogWriter {
             .lock()
             .expect("lock poisoned")
             .push((changelog_path.to_path_buf(), release.clone()));
+        self.comparison_urls
+            .lock()
+            .expect("lock poisoned")
+            .push(comparison_url.map(str::to_string));
 
         Ok(ChangelogWriteResult::new(
             changelog_path.to_path_buf(),
@@ -1466,7 +1479,7 @@ impl ChangelogWriter for MockChangelogWriter {
 
 impl_arc_delegation! {
     impl ChangelogWriter for Arc<MockChangelogWriter> {
-        fn write_release(&self, changelog_path: &Path, release: &VersionRelease, repo_info: Option<&RepositoryInfo>, previous_version: Option<&str>) -> Result<ChangelogWriteResult>;
+        fn write_release(&self, changelog_path: &Path, release: &VersionRelease, comparison_url: Option<&str>) -> Result<ChangelogWriteResult>;
         fn changelog_exists(&self, path: &Path) -> bool;
         fn restore_changelog(&self, path: &Path, content: &str) -> Result<()>;
         fn delete_changelog(&self, path: &Path) -> Result<()>;

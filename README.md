@@ -356,7 +356,7 @@ none-bump-behavior = "promote-to-patch"
 | `commit` | bool | `true` | Create a git commit on release |
 | `tags` | bool | `true` | Create git tags on release |
 | `keep-changesets` | bool | `false` | Keep changeset files after release |
-| `tag-format` | string | `"version-only"` | `"version-only"` (`v1.0.0`) or `"crate-prefixed"` (`crate@v1.0.0`) |
+| `tag-format` | string | `"version-only"` | `"version-only"` (`v1.0.0`) or `"crate-prefixed"` (`crate@v1.0.0`); workspaces always use crate-prefixed tags |
 | `changelog` | string | `"root"` | `"root"` (single CHANGELOG.md) or `"per-package"` (one per crate) |
 | `comparison-links` | string | `"auto"` | `"auto"`, `"enabled"`, or `"disabled"` |
 | `zero-version-behavior` | string | `"effective-minor"` | `"effective-minor"` or `"auto-promote-on-major"` — see [Advanced Topics](#advanced-topics) |
