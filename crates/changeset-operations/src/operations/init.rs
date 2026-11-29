@@ -129,7 +129,7 @@ pub struct InitOperation<P, M = (), I = ()> {
     interaction_provider: Option<I>,
 }
 
-impl<P> InitOperation<P, (), ()>
+impl<P, M, I> InitOperation<P, M, I>
 where
     P: ChangesetDirectoryProvider,
 {
@@ -141,6 +141,24 @@ where
         }
     }
 
+    #[must_use]
+    pub fn with_manifest_writer(self, writer: M) -> Self {
+        Self {
+            manifest_writer: Some(writer),
+            ..self
+        }
+    }
+
+    #[must_use]
+    pub fn with_interaction_provider(self, provider: I) -> Self {
+        Self {
+            interaction_provider: Some(provider),
+            ..self
+        }
+    }
+
+    /// Creates the changeset directory and its `.gitkeep` file without writing any configuration.
+    ///
     /// # Errors
     ///
     /// Returns an error if the changeset directory or its `.gitkeep` file cannot be created.
@@ -168,41 +186,14 @@ where
         let plan = InitPlan::build(project, InitConfig::default());
         self.execute_simple_plan(project, &plan)
     }
-}
 
-impl<P, M, I> InitOperation<P, M, I>
-where
-    P: ChangesetDirectoryProvider,
-{
-    #[must_use]
-    pub fn with_manifest_writer<M2>(self, writer: M2) -> InitOperation<P, M2, I> {
-        InitOperation {
-            project_provider: self.project_provider,
-            manifest_writer: Some(writer),
-            interaction_provider: self.interaction_provider,
-        }
-    }
-
-    #[must_use]
-    pub fn with_interaction_provider<I2>(self, provider: I2) -> InitOperation<P, M, I2> {
-        InitOperation {
-            project_provider: self.project_provider,
-            manifest_writer: self.manifest_writer,
-            interaction_provider: Some(provider),
-        }
-    }
-}
-
-impl<P, M, I> InitOperation<P, M, I>
-where
-    P: ChangesetDirectoryProvider,
-    M: ManifestMetadataWriter,
-    I: InitInteractionProvider,
-{
     /// # Errors
     ///
     /// Returns an error if the configuration cannot be built (e.g., interactive prompts fail).
-    pub fn prepare(&self, project: &LoadedProject, input: &InitInput) -> Result<InitPlan> {
+    pub fn prepare(&self, project: &LoadedProject, input: &InitInput) -> Result<InitPlan>
+    where
+        I: InitInteractionProvider,
+    {
         let context = ProjectContext::for_project(project.project());
         let config = self.build_config(input, context)?;
 
@@ -213,7 +204,10 @@ where
     ///
     /// Returns an error if the changeset directory or its `.gitkeep` file cannot be
     /// created, or the configuration cannot be written.
-    pub fn execute_plan(&self, project: &LoadedProject, plan: &InitPlan) -> Result<InitOutput> {
+    pub fn execute_plan(&self, project: &LoadedProject, plan: &InitPlan) -> Result<InitOutput>
+    where
+        M: ManifestMetadataWriter,
+    {
         let changeset_dir =
             create_changeset_dir_with_gitkeep(&self.project_provider, project, plan)?;
 
@@ -246,12 +240,19 @@ where
     ///
     /// Returns an error if the configuration cannot be built, the changeset directory
     /// or its `.gitkeep` file cannot be created, or the configuration cannot be written.
-    pub fn execute(&self, project: &LoadedProject, input: &InitInput) -> Result<InitOutput> {
+    pub fn execute(&self, project: &LoadedProject, input: &InitInput) -> Result<InitOutput>
+    where
+        M: ManifestMetadataWriter,
+        I: InitInteractionProvider,
+    {
         let plan = self.prepare(project, input)?;
         self.execute_plan(project, &plan)
     }
 
-    fn build_config(&self, input: &InitInput, context: ProjectContext) -> Result<InitConfig> {
+    fn build_config(&self, input: &InitInput, context: ProjectContext) -> Result<InitConfig>
+    where
+        I: InitInteractionProvider,
+    {
         let mut config = build_config_from_input(input, context);
 
         if config.is_empty()
@@ -384,7 +385,7 @@ mod tests {
             .with_project_root(dir.path().to_path_buf());
         let loaded = project_provider.loaded_project();
 
-        let operation = InitOperation::new(project_provider);
+        let operation: InitOperation<_> = InitOperation::new(project_provider);
 
         let result = operation
             .execute_simple(&loaded)
@@ -404,7 +405,7 @@ mod tests {
                 .with_project_root(dir.path().to_path_buf());
         let loaded = project_provider.loaded_project();
 
-        let operation = InitOperation::new(project_provider);
+        let operation: InitOperation<_> = InitOperation::new(project_provider);
 
         let result = operation
             .execute_simple(&loaded)
@@ -428,7 +429,7 @@ mod tests {
             .with_project_root(dir.path().to_path_buf());
         let loaded = project_provider.loaded_project();
 
-        let operation = InitOperation::new(project_provider);
+        let operation: InitOperation<_> = InitOperation::new(project_provider);
 
         let result = operation
             .execute_simple(&loaded)
@@ -448,7 +449,7 @@ mod tests {
             .with_project_root(dir.path().to_path_buf());
         let loaded = project_provider.loaded_project();
 
-        let operation = InitOperation::new(project_provider);
+        let operation: InitOperation<_> = InitOperation::new(project_provider);
         let result = operation
             .execute_simple(&loaded)
             .expect("InitOperation failed");
