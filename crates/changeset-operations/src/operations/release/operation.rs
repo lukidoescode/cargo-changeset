@@ -17,8 +17,9 @@ use super::saga_data::{
 use super::saga_steps::{
     ClearChangesetsConsumedStep, ConvertInheritedVersionsStep, CreateCommitStep, CreateTagsStep,
     DeleteChangesetFilesStep, MarkChangesetsConsumedStep, RemoveWorkspaceVersionStep,
-    RestoreChangelogsStep, StageFilesStep, UpdateDependencyVersionsStep, UpdateLockfileStep,
-    UpdateReleaseStateStep, WriteManifestVersionsStep, WriteVersionTrackingStep,
+    RestoreChangelogsStep, SnapshotReleaseManifestsStep, StageFilesStep,
+    UpdateDependencyVersionsStep, UpdateLockfileStep, UpdateReleaseStateStep,
+    WriteManifestVersionsStep, WriteVersionTrackingStep,
 };
 use super::tag_naming::tag_namer_for;
 use super::types::{
@@ -546,6 +547,7 @@ where
     ) -> Result<ReleaseSagaData> {
         type RestoreChangelogs<G, M, RW, S, CW> = RestoreChangelogsStep<G, M, RW, S, CW>;
         type ConvertInherited<G, M, RW, S, CW> = ConvertInheritedVersionsStep<G, M, RW, S, CW>;
+        type SnapshotManifests<G, M, RW, S, CW> = SnapshotReleaseManifestsStep<G, M, RW, S, CW>;
         type WriteManifests<G, M, RW, S, CW> = WriteManifestVersionsStep<G, M, RW, S, CW>;
         type WriteVersionTracking<G, M, RW, S, CW> = WriteVersionTrackingStep<G, M, RW, S, CW>;
         type UpdateDeps<G, M, RW, S, CW> = UpdateDependencyVersionsStep<G, M, RW, S, CW>;
@@ -564,6 +566,7 @@ where
         let saga = SagaBuilder::new()
             .first_step(RestoreChangelogs::<G, M, RW, S, C>::new())
             .then(ConvertInherited::<G, M, RW, S, C>::new())
+            .then(SnapshotManifests::<G, M, RW, S, C>::new())
             .then(WriteManifests::<G, M, RW, S, C>::new())
             .then(WriteVersionTracking::<G, M, RW, S, C>::new())
             .then(UpdateDeps::<G, M, RW, S, C>::new())
@@ -2330,8 +2333,29 @@ mod tests {
         );
     }
 
+    fn assert_release_manifest_restored(manifest_writer: &MockManifestWriter) {
+        let written: Vec<_> = manifest_writer
+            .written_versions()
+            .into_iter()
+            .map(|(path, _)| path)
+            .collect();
+        let restored: Vec<_> = manifest_writer
+            .restored_files()
+            .into_iter()
+            .map(|(path, _)| path)
+            .collect();
+        assert!(
+            !written.is_empty(),
+            "release should have written a manifest"
+        );
+        assert!(
+            written.iter().all(|path| restored.contains(path)),
+            "every written manifest should be restored from its snapshot, written {written:?}, restored {restored:?}"
+        );
+    }
+
     #[test]
-    fn saga_rollback_restores_manifest_versions_on_commit_failure() {
+    fn saga_rollback_restores_manifests_on_commit_failure() {
         let project_provider = MockProjectProvider::single_package("my-crate", "1.0.0");
         let loaded = project_provider.loaded_project();
         let changeset = make_changeset("my-crate", BumpType::Patch, "Fix a bug");
@@ -2359,19 +2383,7 @@ mod tests {
 
         assert!(result.is_err(), "release should fail due to commit failure");
 
-        let versions = operation.manifest_writer().written_versions();
-        assert!(
-            versions.len() >= 2,
-            "should have written version twice (update then rollback), got {} writes",
-            versions.len()
-        );
-
-        let last_write = &versions.last().expect("should have at least one write");
-        assert_eq!(
-            last_write.1.to_string(),
-            "1.0.0",
-            "last write should restore original version"
-        );
+        assert_release_manifest_restored(operation.manifest_writer());
     }
 
     #[test]
@@ -2457,13 +2469,7 @@ mod tests {
             "should have reset the commit during rollback"
         );
 
-        let versions = operation.manifest_writer().written_versions();
-        let last_write = versions.last().expect("should have version writes");
-        assert_eq!(
-            last_write.1.to_string(),
-            "1.0.0",
-            "manifest version should be restored to original"
-        );
+        assert_release_manifest_restored(operation.manifest_writer());
     }
 
     #[test]

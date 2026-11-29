@@ -39,7 +39,23 @@ pub(super) fn restore_file_snapshots<'a>(
     }
 }
 
-pub(super) fn collect_restore_failures<'a>(
+pub(super) fn roll_back_failed_step<'a>(
+    io: &impl FileSnapshotIO,
+    attempted: impl IntoIterator<Item = &'a FileSnapshot>,
+    error: OperationError,
+) -> OperationError {
+    let restore_failures = collect_restore_failures(io, attempted);
+    if restore_failures.is_empty() {
+        error
+    } else {
+        OperationError::StepRollbackFailed {
+            source: Box::new(error),
+            restore_failures,
+        }
+    }
+}
+
+fn collect_restore_failures<'a>(
     io: &impl FileSnapshotIO,
     snapshots: impl IntoIterator<Item = &'a FileSnapshot>,
 ) -> Vec<FileRestoreFailure> {

@@ -36,11 +36,20 @@ pub(super) enum ChangesetConsumedState {
 }
 
 #[derive(Debug, Clone)]
-pub(super) struct ManifestUpdate {
-    pub(super) manifest_path: PathBuf,
+pub(super) enum ManifestVersionTarget {
+    Cargo,
+    External {
+        format: ManifestFormat,
+        version_field_path: String,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct ManifestVersionWrite {
+    pub(super) manifest_snapshot: FileSnapshot,
+    pub(super) target: ManifestVersionTarget,
     pub(super) old_version: Version,
     pub(super) new_version: Version,
-    pub(super) written: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -108,7 +117,7 @@ pub struct ReleaseSagaData {
     pub(super) changeset_files: Vec<FileSnapshot>,
     pub(super) consumed_changesets: Vec<FileSnapshot>,
 
-    pub(super) manifest_updates: Vec<ManifestUpdate>,
+    pub(super) manifest_version_writes: Vec<ManifestVersionWrite>,
     pub(super) dependency_updates: Vec<DependencyUpdate>,
 
     pub(super) lockfile_snapshot: Option<FileSnapshot>,

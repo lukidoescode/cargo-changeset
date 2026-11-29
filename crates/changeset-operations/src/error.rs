@@ -187,10 +187,10 @@ pub enum OperationError {
     FileRestoreFailed { failures: Vec<FileRestoreFailure> },
 
     #[error(
-        "converting inherited versions failed and manifest(s) could not be restored: {}",
+        "step failed and its changes to file(s) could not be undone: {}",
         join_restore_failure_paths(restore_failures)
     )]
-    InheritedVersionConversionRollbackFailed {
+    StepRollbackFailed {
         #[source]
         source: Box<OperationError>,
         restore_failures: Vec<FileRestoreFailure>,
