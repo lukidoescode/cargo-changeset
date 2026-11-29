@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use changeset_core::{CARGO_MANIFEST_FILENAME, PackageInfo};
-use changeset_project::{ProjectKind, TagFormat, WorkspaceDependencyGraph};
+use changeset_project::WorkspaceDependencyGraph;
 use changeset_saga::SagaBuilder;
 use chrono::Local;
 use indexmap::IndexMap;
@@ -19,6 +19,7 @@ use super::saga_steps::{
     RestoreChangelogsStep, StageFilesStep, UpdateDependencyVersionsStep, UpdateLockfileStep,
     UpdateReleaseStateStep, WriteManifestVersionsStep, WriteVersionTrackingStep,
 };
+use super::tag_naming::tag_namer_for;
 use super::types::{
     ChangelogUpdate, GitOptions, InheritedVersionConversion, PrepareResult, ReleaseClassification,
     ReleaseContext, ReleaseInput, ReleaseOutcome, ReleaseOutput, ReleasePlan,
@@ -249,6 +250,7 @@ where
             should_create_tags: !input.no_tags() && git_config.tags(),
             should_delete_changesets: !input.keep_changesets() && !git_config.keep_changesets(),
         };
+        let tag_namer = tag_namer_for(git_config.tag_format(), project.kind());
         let is_prerelease_release =
             classifiers::is_any_prerelease_configured(input, &per_package_config);
 
@@ -272,6 +274,7 @@ where
                 is_prerelease_release,
             },
             git_options,
+            tag_namer,
             inherited_packages,
             workspace_version_conversion,
             additional_packages,
@@ -508,10 +511,6 @@ where
         type UpdateState<G, M, RW, S, CW> = UpdateReleaseStateStep<G, M, RW, S, CW>;
 
         let git_config = context.root_config.git_config();
-        let use_crate_prefix = match context.project.kind() {
-            ProjectKind::SinglePackage => git_config.tag_format() == TagFormat::CratePrefixed,
-            ProjectKind::VirtualWorkspace | ProjectKind::WorkspaceWithRoot => true,
-        };
 
         let saga = SagaBuilder::new()
             .first_step(RestoreChangelogs::<G, M, RW, S, C>::new())
@@ -529,10 +528,7 @@ where
                 git_config.commit_title_template().to_string(),
                 git_config.changes_in_body(),
             ))
-            .then(Tags::<G, M, RW, S, C>::new(
-                git_config.tag_format(),
-                use_crate_prefix,
-            ))
+            .then(Tags::<G, M, RW, S, C>::new(context.tag_namer))
             .then(UpdateState::<G, M, RW, S, C>::new())
             .build();
 

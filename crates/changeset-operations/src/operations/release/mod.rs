@@ -8,6 +8,7 @@ mod operation;
 mod saga_data;
 mod saga_steps;
 pub(crate) mod steps;
+mod tag_naming;
 mod types;
 mod validator;
 

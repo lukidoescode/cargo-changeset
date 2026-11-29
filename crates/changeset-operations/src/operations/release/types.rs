@@ -8,6 +8,7 @@ use indexmap::IndexMap;
 use semver::Version;
 
 use super::saga_data::WorkspaceVersionConversion;
+use super::tag_naming::ReleaseTagNamer;
 use crate::types::{PackageReleaseConfig, PackageVersion};
 
 #[derive(Default)]
@@ -346,6 +347,7 @@ pub(super) struct ReleaseContext {
     pub(super) per_package_config: HashMap<String, PackageReleaseConfig>,
     pub(super) classification: ReleaseClassification,
     pub(super) git_options: GitOptions,
+    pub(super) tag_namer: &'static dyn ReleaseTagNamer,
     pub(super) inherited_packages: Vec<String>,
     pub(super) workspace_version_conversion: Option<WorkspaceVersionConversion>,
     pub(super) additional_packages: Vec<PackageInfo>,

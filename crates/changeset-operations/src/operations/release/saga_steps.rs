@@ -2,15 +2,14 @@ use std::marker::PhantomData;
 use std::path::Path;
 
 use changeset_core::CARGO_MANIFEST_FILENAME;
-use changeset_project::TagFormat;
 use changeset_saga::SagaStep;
-use semver::Version;
 use tracing::debug;
 
 use super::context::ReleaseSagaContext;
 use super::saga_data::{
     DependencyUpdate, ManifestUpdate, ReleaseSagaData, VersionTrackingWriteRecord,
 };
+use super::tag_naming::ReleaseTagNamer;
 use super::{CommitResult, TagResult};
 use crate::OperationError;
 use crate::traits::{
@@ -881,28 +880,17 @@ where
     }
 }
 
-pub struct CreateTagsStep<G, M, RW, S, C> {
-    tag_format: TagFormat,
-    use_crate_prefix: bool,
+pub(super) struct CreateTagsStep<G, M, RW, S, C> {
+    tag_namer: &'static dyn ReleaseTagNamer,
     _marker: PhantomData<(G, M, RW, S, C)>,
 }
 
 impl<G, M, RW, S, C> CreateTagsStep<G, M, RW, S, C> {
     #[must_use]
-    pub fn new(tag_format: TagFormat, use_crate_prefix: bool) -> Self {
+    pub(super) fn new(tag_namer: &'static dyn ReleaseTagNamer) -> Self {
         Self {
-            tag_format,
-            use_crate_prefix,
+            tag_namer,
             _marker: PhantomData,
-        }
-    }
-
-    fn format_tag_name(&self, release_name: &str, version: &Version) -> String {
-        let use_prefix = self.use_crate_prefix || self.tag_format == TagFormat::CratePrefixed;
-        if use_prefix {
-            format!("{release_name}@v{version}")
-        } else {
-            format!("v{version}")
         }
     }
 }
@@ -937,7 +925,9 @@ where
         let mut created_tag_names: Vec<String> = Vec::new();
 
         for release in input.planned_releases() {
-            let tag_name = self.format_tag_name(release.name(), release.new_version());
+            let tag_name = self
+                .tag_namer
+                .tag_name(release.name(), release.new_version());
 
             let tag_message = format!("Release {} v{}", release.name(), release.new_version());
 
@@ -974,7 +964,9 @@ where
 
         let mut failed_tags = Vec::new();
         for release in input.planned_releases() {
-            let tag_name = self.format_tag_name(release.name(), release.new_version());
+            let tag_name = self
+                .tag_namer
+                .tag_name(release.name(), release.new_version());
             if ctx
                 .git_provider()
                 .delete_tag(ctx.project_root(), &tag_name)
@@ -1110,6 +1102,7 @@ mod tests {
     use changeset_core::BumpType;
     use changeset_saga::SagaStep;
     use indexmap::IndexMap;
+    use semver::Version;
 
     use super::*;
     use crate::mocks::{
@@ -1119,6 +1112,7 @@ mod tests {
     use crate::operations::release::saga_data::{
         AdditionalManifestInfo, SagaReleaseOptions, WorkspaceVersionConversion,
     };
+    use crate::operations::release::tag_naming::{CratePrefixedTagNamer, VersionOnlyTagNamer};
     use crate::operations::release::types::{GitOptions, ReleaseClassification};
     use crate::types::PackageVersion;
 
@@ -1841,7 +1835,7 @@ mod tests {
             MockChangesetReader,
             MockReleaseStateIO,
             MockChangelogWriter,
-        > = CreateTagsStep::new(TagFormat::VersionOnly, false);
+        > = CreateTagsStep::new(&VersionOnlyTagNamer);
         let mut input = make_test_data();
         input.commit_result = Some(CommitResult::new(
             "abc123".to_string(),
@@ -1872,7 +1866,7 @@ mod tests {
             MockChangesetReader,
             MockReleaseStateIO,
             MockChangelogWriter,
-        > = CreateTagsStep::new(TagFormat::VersionOnly, false);
+        > = CreateTagsStep::new(&VersionOnlyTagNamer);
         let mut input = make_test_data();
         input.tags_created = vec![TagResult::new("v1.0.1".to_string(), "abc123".to_string())];
 
@@ -1902,7 +1896,7 @@ mod tests {
             MockChangesetReader,
             MockReleaseStateIO,
             MockChangelogWriter,
-        > = CreateTagsStep::new(TagFormat::CratePrefixed, true);
+        > = CreateTagsStep::new(&CratePrefixedTagNamer);
 
         let mut package_paths = IndexMap::new();
         package_paths.insert(
@@ -1980,7 +1974,7 @@ mod tests {
             MockChangesetReader,
             MockReleaseStateIO,
             MockChangelogWriter,
-        > = CreateTagsStep::new(TagFormat::CratePrefixed, true);
+        > = CreateTagsStep::new(&CratePrefixedTagNamer);
 
         let mut package_paths = IndexMap::new();
         package_paths.insert(
@@ -2823,7 +2817,7 @@ mod tests {
                 .first_step(WriteManifests::new())
                 .then(Stage::new())
                 .then(Commit::new("Release {new-version}".to_string(), false))
-                .then(Tags::new(TagFormat::VersionOnly, false))
+                .then(Tags::new(&VersionOnlyTagNamer))
                 .build();
 
             let input = make_test_data();
