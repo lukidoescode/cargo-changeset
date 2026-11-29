@@ -52,7 +52,6 @@ macro_rules! impl_arc_delegation {
 
 pub struct MockProjectProvider {
     project: CargoProject,
-    changeset_dir: PathBuf,
     root_config: RootChangesetConfig,
     dependency_edges: Vec<(String, String)>,
     additional_packages: Vec<PackageInfo>,
@@ -62,28 +61,13 @@ pub struct MockProjectProvider {
 impl MockProjectProvider {
     #[must_use]
     pub fn new(project: CargoProject) -> Self {
-        let changeset_dir = project.root().join(".changeset");
         Self {
             project,
-            changeset_dir,
             root_config: RootChangesetConfig::default(),
             dependency_edges: Vec::new(),
             additional_packages: Vec::new(),
             fail_on_discover_additional: false,
         }
-    }
-
-    #[must_use]
-    pub fn with_changeset_dir(mut self, dir: PathBuf) -> Self {
-        if let Some(parent) = dir.parent() {
-            self.project = CargoProject::new(
-                parent.to_path_buf(),
-                self.project.kind().clone(),
-                self.project.packages().to_vec(),
-            );
-        }
-        self.changeset_dir = dir;
-        self
     }
 
     #[must_use]
@@ -190,10 +174,10 @@ impl ChangesetConfigLoader for MockProjectProvider {
 impl ChangesetDirectoryProvider for MockProjectProvider {
     fn ensure_changeset_dir(
         &self,
-        _project: &CargoProject,
-        _config: &RootChangesetConfig,
+        project: &CargoProject,
+        config: &RootChangesetConfig,
     ) -> Result<PathBuf> {
-        Ok(self.changeset_dir.clone())
+        Ok(project.root().join(config.changeset_dir()))
     }
 }
 

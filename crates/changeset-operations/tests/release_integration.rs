@@ -3,7 +3,6 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
-use changeset_operations::OperationError;
 use changeset_operations::operations::{
     PackageReleaseConfigBuilder, ReleaseInputBuilder, ReleaseOperation, ReleaseOutcome,
     StatusOperation,
@@ -12,6 +11,7 @@ use changeset_operations::providers::{
     FileSystemChangelogWriter, FileSystemChangesetIO, FileSystemManifestWriter,
     FileSystemProjectProvider, FileSystemReleaseStateIO, Git2Provider,
 };
+use changeset_operations::{LoadedProject, OperationError};
 use tempfile::TempDir;
 
 fn create_single_package_project() -> TempDir {
@@ -256,6 +256,7 @@ fn run_release(
     convert_inherited: bool,
 ) -> Result<ReleaseOutcome, OperationError> {
     let project_provider = FileSystemProjectProvider::new();
+    let loaded = LoadedProject::load(&project_provider, dir.path())?;
     let changeset_io = FileSystemChangesetIO::new(dir.path());
     let manifest_writer = FileSystemManifestWriter::new();
     let changelog_writer = FileSystemChangelogWriter::new();
@@ -279,7 +280,7 @@ fn run_release(
         .build()
         .expect("all fields have defaults");
 
-    operation.execute(dir.path(), &input)
+    operation.execute(&loaded, &input)
 }
 
 #[test]
@@ -613,13 +614,14 @@ fn status_and_release_calculate_identical_versions() {
     );
 
     let project_provider = FileSystemProjectProvider::new();
+    let loaded = LoadedProject::load(&project_provider, dir.path()).expect("project should load");
     let changeset_reader = FileSystemChangesetIO::new(dir.path());
     let inherited_checker = FileSystemManifestWriter::new();
 
     let status_operation =
         StatusOperation::new(project_provider, changeset_reader, inherited_checker);
     let status_output = status_operation
-        .execute(dir.path())
+        .execute(&loaded)
         .expect("status should succeed");
 
     let release_result = run_release(&dir, true, false).expect("release should succeed");
@@ -732,6 +734,7 @@ fn run_release_with_git(
     keep_changesets: bool,
 ) -> Result<ReleaseOutcome, OperationError> {
     let project_provider = FileSystemProjectProvider::new();
+    let loaded = LoadedProject::load(&project_provider, dir.path())?;
     let changeset_reader = FileSystemChangesetIO::new(dir.path());
     let manifest_writer = FileSystemManifestWriter::new();
     let changelog_writer = FileSystemChangelogWriter::new();
@@ -753,7 +756,7 @@ fn run_release_with_git(
         .build()
         .expect("all fields have defaults");
 
-    operation.execute(dir.path(), &input)
+    operation.execute(&loaded, &input)
 }
 
 #[test]
@@ -1023,6 +1026,7 @@ fn run_release_with_prerelease(
     prerelease: Option<changeset_core::PrereleaseSpec>,
 ) -> Result<ReleaseOutcome, OperationError> {
     let project_provider = FileSystemProjectProvider::new();
+    let loaded = LoadedProject::load(&project_provider, dir.path())?;
     let changeset_io = FileSystemChangesetIO::new(dir.path());
     let manifest_writer = FileSystemManifestWriter::new();
     let changelog_writer = FileSystemChangelogWriter::new();
@@ -1045,7 +1049,7 @@ fn run_release_with_prerelease(
         .build()
         .expect("all fields have defaults");
 
-    operation.execute(dir.path(), &input)
+    operation.execute(&loaded, &input)
 }
 
 fn write_consumed_changeset(
@@ -1507,6 +1511,7 @@ fn run_release_with_config(
     graduate_all: bool,
 ) -> Result<ReleaseOutcome, OperationError> {
     let project_provider = FileSystemProjectProvider::new();
+    let loaded = LoadedProject::load(&project_provider, dir.path())?;
     let changeset_io = FileSystemChangesetIO::new(dir.path());
     let manifest_writer = FileSystemManifestWriter::new();
     let changelog_writer = FileSystemChangelogWriter::new();
@@ -1531,7 +1536,7 @@ fn run_release_with_config(
         .build()
         .expect("all fields have defaults");
 
-    operation.execute(dir.path(), &input)
+    operation.execute(&loaded, &input)
 }
 
 // -----------------------------------------------------------------------------

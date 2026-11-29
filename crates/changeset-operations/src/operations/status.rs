@@ -1,6 +1,5 @@
-use std::borrow::Cow;
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use changeset_core::{BumpType, Changeset, PackageInfo};
 use changeset_project::WorkspaceDependencyGraph;
@@ -9,13 +8,12 @@ use derive_builder::Builder;
 use gset::Getset;
 use indexmap::IndexMap;
 
-use crate::Result;
 use crate::planner::VersionPlanner;
 use crate::traits::{
-    AdditionalPackageDiscoverer, ChangesetConfigLoader, ChangesetReader, DependencyGraphProvider,
-    InheritedVersionChecker, ProjectDiscoverer,
+    AdditionalPackageDiscoverer, ChangesetReader, DependencyGraphProvider, InheritedVersionChecker,
 };
 use crate::types::PackageVersion;
+use crate::{LoadedProject, Result};
 
 #[derive(Builder, Getset, Default)]
 #[builder(default)]
@@ -50,10 +48,7 @@ pub struct StatusOperation<P, R, I> {
 
 impl<P, R, I> StatusOperation<P, R, I>
 where
-    P: ProjectDiscoverer
-        + ChangesetConfigLoader
-        + AdditionalPackageDiscoverer
-        + DependencyGraphProvider,
+    P: AdditionalPackageDiscoverer + DependencyGraphProvider,
     R: ChangesetReader,
     I: InheritedVersionChecker,
 {
@@ -67,31 +62,16 @@ where
 
     /// # Errors
     ///
-    /// Returns an error if the project cannot be discovered or if changeset files
-    /// cannot be read.
-    pub fn execute(&self, start_path: &Path) -> Result<StatusOutput> {
-        let project = self.project_provider.discover_project(start_path)?;
-        let (root_config, _) = self.project_provider.load_configs(&project)?;
-        let additional = super::discover_additional_packages_if_workspace(
-            &self.project_provider,
-            &project,
-            &root_config,
-        )?;
+    /// Returns an error if additional packages or the dependency graph cannot be
+    /// resolved, or if changeset files or manifests cannot be read.
+    pub fn execute(&self, loaded: &LoadedProject) -> Result<StatusOutput> {
+        let project = loaded.project();
+        let root_config = loaded.root_config();
+        let additional =
+            super::discover_additional_packages_if_workspace(&self.project_provider, loaded)?;
+        let all_packages = super::chain_packages(project.packages(), additional);
 
-        let all_packages: Cow<'_, [PackageInfo]> = if additional.is_empty() {
-            Cow::Borrowed(project.packages())
-        } else {
-            Cow::Owned(
-                project
-                    .packages()
-                    .iter()
-                    .cloned()
-                    .chain(additional)
-                    .collect(),
-            )
-        };
-
-        let changeset_dir = project.root().join(root_config.changeset_dir());
+        let changeset_dir = loaded.changeset_dir();
         let changeset_files = self.changeset_reader.list_changesets(&changeset_dir)?;
 
         let mut changesets = Vec::new();
@@ -121,7 +101,7 @@ where
             root_config.zero_version_behavior(),
         )?;
 
-        let graph = self.project_provider.build_dependency_graph(&project)?;
+        let graph = self.project_provider.build_dependency_graph(project)?;
 
         let projected_releases = super::release::expand_with_reverse_dependencies(
             plan.releases().clone(),
@@ -229,10 +209,7 @@ mod tests {
         changeset_reader: R,
     ) -> StatusOperation<P, R, MockInheritedVersionChecker>
     where
-        P: ProjectDiscoverer
-            + ChangesetConfigLoader
-            + AdditionalPackageDiscoverer
-            + DependencyGraphProvider,
+        P: AdditionalPackageDiscoverer + DependencyGraphProvider,
         R: ChangesetReader,
     {
         StatusOperation::new(
@@ -245,12 +222,13 @@ mod tests {
     #[test]
     fn returns_empty_when_no_changesets() {
         let project_provider = MockProjectProvider::single_package("my-crate", "1.0.0");
+        let loaded = project_provider.loaded_project();
         let changeset_reader = MockChangesetReader::new();
 
         let operation = make_operation(project_provider, changeset_reader);
 
         let result = operation
-            .execute(Path::new("/any"))
+            .execute(&loaded)
             .expect("StatusOperation failed for project with no changesets");
 
         assert!(result.changesets().is_empty());
@@ -266,6 +244,7 @@ mod tests {
     #[test]
     fn collects_changesets_and_projected_releases() {
         let project_provider = MockProjectProvider::single_package("my-crate", "1.0.0");
+        let loaded = project_provider.loaded_project();
 
         let changeset = make_changeset("my-crate", BumpType::Minor, "Add feature");
         let changeset_reader = MockChangesetReader::new()
@@ -274,7 +253,7 @@ mod tests {
         let operation = make_operation(project_provider, changeset_reader);
 
         let result = operation
-            .execute(Path::new("/any"))
+            .execute(&loaded)
             .expect("StatusOperation failed to collect changesets");
 
         assert_eq!(result.changesets().len(), 1);
@@ -294,6 +273,7 @@ mod tests {
     #[test]
     fn aggregates_multiple_changesets_for_same_package() {
         let project_provider = MockProjectProvider::single_package("my-crate", "1.0.0");
+        let loaded = project_provider.loaded_project();
 
         let changeset1 = make_changeset("my-crate", BumpType::Patch, "Fix bug");
         let changeset2 = make_changeset("my-crate", BumpType::Minor, "Add feature");
@@ -309,7 +289,7 @@ mod tests {
         let operation = make_operation(project_provider, changeset_reader);
 
         let result = operation
-            .execute(Path::new("/any"))
+            .execute(&loaded)
             .expect("StatusOperation failed to aggregate multiple changesets");
 
         assert_eq!(result.changesets().len(), 2);
@@ -327,6 +307,7 @@ mod tests {
     fn identifies_unchanged_packages_in_workspace() {
         let project_provider =
             MockProjectProvider::workspace(vec![("crate-a", "1.0.0"), ("crate-b", "2.0.0")]);
+        let loaded = project_provider.loaded_project();
 
         let changeset = make_changeset("crate-a", BumpType::Patch, "Fix crate-a");
         let changeset_reader = MockChangesetReader::new()
@@ -335,7 +316,7 @@ mod tests {
         let operation = make_operation(project_provider, changeset_reader);
 
         let result = operation
-            .execute(Path::new("/any"))
+            .execute(&loaded)
             .expect("StatusOperation failed to identify unchanged packages");
 
         assert_eq!(result.unchanged_packages().len(), 1);
@@ -345,6 +326,7 @@ mod tests {
     #[test]
     fn detects_packages_with_inherited_versions() {
         let project_provider = MockProjectProvider::single_package("my-crate", "1.0.0");
+        let loaded = project_provider.loaded_project();
         let changeset = make_changeset("my-crate", BumpType::Patch, "Fix");
         let changeset_reader = MockChangesetReader::new()
             .with_changeset(PathBuf::from(".changeset/changesets/fix.md"), changeset);
@@ -355,7 +337,7 @@ mod tests {
         let operation = StatusOperation::new(project_provider, changeset_reader, inherited_checker);
 
         let result = operation
-            .execute(Path::new("/any"))
+            .execute(&loaded)
             .expect("StatusOperation failed to detect inherited versions");
 
         assert_eq!(
@@ -367,6 +349,7 @@ mod tests {
     #[test]
     fn collects_unknown_packages_as_warning() {
         let project_provider = MockProjectProvider::single_package("known-crate", "1.0.0");
+        let loaded = project_provider.loaded_project();
         let changeset = make_changeset("unknown-crate", BumpType::Patch, "Fix");
         let changeset_reader = MockChangesetReader::new()
             .with_changeset(PathBuf::from(".changeset/changesets/fix.md"), changeset);
@@ -374,7 +357,7 @@ mod tests {
         let operation = make_operation(project_provider, changeset_reader);
 
         let result = operation
-            .execute(Path::new("/any"))
+            .execute(&loaded)
             .expect("StatusOperation failed to collect unknown packages");
 
         assert!(result.projected_releases().is_empty());
@@ -388,6 +371,7 @@ mod tests {
     fn projected_releases_match_version_planner_output() {
         let project_provider =
             MockProjectProvider::workspace(vec![("crate-a", "1.0.0"), ("crate-b", "2.5.3")]);
+        let loaded = project_provider.loaded_project();
 
         let changeset1 = make_changeset("crate-a", BumpType::Minor, "Add feature");
         let changeset2 = make_changeset("crate-b", BumpType::Major, "Breaking change");
@@ -405,9 +389,7 @@ mod tests {
 
         let operation = make_operation(project_provider, changeset_reader);
 
-        let result = operation
-            .execute(Path::new("/any"))
-            .expect("StatusOperation failed");
+        let result = operation.execute(&loaded).expect("StatusOperation failed");
 
         assert_eq!(result.projected_releases().len(), 2);
 
@@ -431,6 +413,7 @@ mod tests {
     #[test]
     fn propagates_inherited_version_checker_errors() {
         let project_provider = MockProjectProvider::single_package("my-crate", "1.0.0");
+        let loaded = project_provider.loaded_project();
         let changeset_reader = MockChangesetReader::new();
 
         let operation = StatusOperation::new(
@@ -439,7 +422,7 @@ mod tests {
             FailingInheritedVersionChecker,
         );
 
-        let result = operation.execute(Path::new("/any"));
+        let result = operation.execute(&loaded);
 
         assert!(result.is_err());
     }
@@ -447,13 +430,12 @@ mod tests {
     #[test]
     fn returns_empty_consumed_changesets_when_none_exist() {
         let project_provider = MockProjectProvider::single_package("my-crate", "1.0.0");
+        let loaded = project_provider.loaded_project();
         let changeset_reader = MockChangesetReader::new();
 
         let operation = make_operation(project_provider, changeset_reader);
 
-        let result = operation
-            .execute(Path::new("/any"))
-            .expect("StatusOperation failed");
+        let result = operation.execute(&loaded).expect("StatusOperation failed");
 
         assert!(result.consumed_prerelease_changesets().is_empty());
     }
@@ -461,6 +443,7 @@ mod tests {
     #[test]
     fn collects_consumed_prerelease_changesets() {
         let project_provider = MockProjectProvider::single_package("my-crate", "1.0.0");
+        let loaded = project_provider.loaded_project();
 
         let mut consumed_changeset = make_changeset("my-crate", BumpType::Patch, "Fix bug");
         consumed_changeset.set_consumed_for_prerelease(Some("1.0.1-alpha.1".to_string()));
@@ -472,9 +455,7 @@ mod tests {
 
         let operation = make_operation(project_provider, changeset_reader);
 
-        let result = operation
-            .execute(Path::new("/any"))
-            .expect("StatusOperation failed");
+        let result = operation.execute(&loaded).expect("StatusOperation failed");
 
         assert!(result.changeset_files().is_empty());
         assert!(result.changesets().is_empty());
@@ -492,6 +473,7 @@ mod tests {
     #[test]
     fn separates_pending_and_consumed_changesets() {
         let project_provider = MockProjectProvider::single_package("my-crate", "1.0.0");
+        let loaded = project_provider.loaded_project();
 
         let pending_changeset = make_changeset("my-crate", BumpType::Minor, "Add feature");
 
@@ -511,9 +493,7 @@ mod tests {
 
         let operation = make_operation(project_provider, changeset_reader);
 
-        let result = operation
-            .execute(Path::new("/any"))
-            .expect("StatusOperation failed");
+        let result = operation.execute(&loaded).expect("StatusOperation failed");
 
         assert_eq!(result.changeset_files().len(), 1);
         assert_eq!(
@@ -538,6 +518,7 @@ mod tests {
     #[test]
     fn collects_multiple_consumed_changesets_with_different_versions() {
         let project_provider = MockProjectProvider::single_package("my-crate", "1.0.0");
+        let loaded = project_provider.loaded_project();
 
         let mut consumed1 = make_changeset("my-crate", BumpType::Patch, "Fix bug 1");
         consumed1.set_consumed_for_prerelease(Some("1.0.1-alpha.1".to_string()));
@@ -552,9 +533,7 @@ mod tests {
 
         let operation = make_operation(project_provider, changeset_reader);
 
-        let result = operation
-            .execute(Path::new("/any"))
-            .expect("StatusOperation failed");
+        let result = operation.execute(&loaded).expect("StatusOperation failed");
 
         assert!(result.changeset_files().is_empty());
         assert_eq!(result.consumed_prerelease_changesets().len(), 2);
@@ -573,6 +552,7 @@ mod tests {
         let project_provider =
             MockProjectProvider::workspace(vec![("core", "1.0.0"), ("app", "1.0.0")])
                 .with_dependency_edges(vec![("app", "core")]);
+        let loaded = project_provider.loaded_project();
 
         let changeset = make_changeset("core", BumpType::Patch, "Fix core");
         let changeset_reader = MockChangesetReader::new()
@@ -580,9 +560,7 @@ mod tests {
 
         let operation = make_operation(project_provider, changeset_reader);
 
-        let result = operation
-            .execute(Path::new("/any"))
-            .expect("StatusOperation failed");
+        let result = operation.execute(&loaded).expect("StatusOperation failed");
 
         assert!(
             result.uncovered_dependents().is_empty(),
@@ -603,6 +581,7 @@ mod tests {
         let project_provider =
             MockProjectProvider::workspace(vec![("core", "1.0.0"), ("app", "1.0.0")])
                 .with_dependency_edges(vec![("app", "core")]);
+        let loaded = project_provider.loaded_project();
 
         let changeset1 = make_changeset("core", BumpType::Patch, "Fix core");
         let changeset2 = make_changeset("app", BumpType::Patch, "Fix app");
@@ -619,9 +598,7 @@ mod tests {
 
         let operation = make_operation(project_provider, changeset_reader);
 
-        let result = operation
-            .execute(Path::new("/any"))
-            .expect("StatusOperation failed");
+        let result = operation.execute(&loaded).expect("StatusOperation failed");
 
         assert!(
             result.uncovered_dependents().is_empty(),
@@ -632,6 +609,7 @@ mod tests {
     #[test]
     fn single_package_has_no_uncovered_dependents() {
         let project_provider = MockProjectProvider::single_package("my-crate", "1.0.0");
+        let loaded = project_provider.loaded_project();
 
         let changeset = make_changeset("my-crate", BumpType::Patch, "Fix");
         let changeset_reader = MockChangesetReader::new()
@@ -639,9 +617,7 @@ mod tests {
 
         let operation = make_operation(project_provider, changeset_reader);
 
-        let result = operation
-            .execute(Path::new("/any"))
-            .expect("StatusOperation failed");
+        let result = operation.execute(&loaded).expect("StatusOperation failed");
 
         assert!(result.uncovered_dependents().is_empty());
     }
@@ -651,14 +627,13 @@ mod tests {
         let project_provider =
             MockProjectProvider::workspace(vec![("core", "1.0.0"), ("app", "1.0.0")])
                 .with_dependency_edges(vec![("app", "core")]);
+        let loaded = project_provider.loaded_project();
 
         let changeset_reader = MockChangesetReader::new();
 
         let operation = make_operation(project_provider, changeset_reader);
 
-        let result = operation
-            .execute(Path::new("/any"))
-            .expect("StatusOperation failed");
+        let result = operation.execute(&loaded).expect("StatusOperation failed");
 
         assert!(result.uncovered_dependents().is_empty());
     }
@@ -671,6 +646,7 @@ mod tests {
             ("alpha", "1.0.0"),
         ])
         .with_dependency_edges(vec![("zebra", "core"), ("alpha", "core")]);
+        let loaded = project_provider.loaded_project();
 
         let changeset = make_changeset("core", BumpType::Patch, "Fix core");
         let changeset_reader = MockChangesetReader::new()
@@ -678,9 +654,7 @@ mod tests {
 
         let operation = make_operation(project_provider, changeset_reader);
 
-        let result = operation
-            .execute(Path::new("/any"))
-            .expect("StatusOperation failed");
+        let result = operation.execute(&loaded).expect("StatusOperation failed");
 
         assert!(
             result.uncovered_dependents().is_empty(),
@@ -702,6 +676,7 @@ mod tests {
         let project_provider =
             MockProjectProvider::workspace(vec![("a", "1.0.0"), ("b", "1.0.0"), ("c", "1.0.0")])
                 .with_dependency_edges(vec![("a", "b"), ("b", "c")]);
+        let loaded = project_provider.loaded_project();
 
         let changeset = make_changeset("c", BumpType::Patch, "Fix c");
         let changeset_reader = MockChangesetReader::new()
@@ -709,9 +684,7 @@ mod tests {
 
         let operation = make_operation(project_provider, changeset_reader);
 
-        let result = operation
-            .execute(Path::new("/any"))
-            .expect("StatusOperation failed");
+        let result = operation.execute(&loaded).expect("StatusOperation failed");
 
         assert!(
             result.uncovered_dependents().is_empty(),
@@ -733,6 +706,7 @@ mod tests {
         let project_provider =
             MockProjectProvider::workspace(vec![("core", "1.0.0"), ("app", "1.0.0")])
                 .with_dependency_edges(vec![("app", "core")]);
+        let loaded = project_provider.loaded_project();
 
         let changeset = make_changeset("core", BumpType::Minor, "Add feature to core");
         let changeset_reader = MockChangesetReader::new()
@@ -740,9 +714,7 @@ mod tests {
 
         let operation = make_operation(project_provider, changeset_reader);
 
-        let result = operation
-            .execute(Path::new("/any"))
-            .expect("StatusOperation failed");
+        let result = operation.execute(&loaded).expect("StatusOperation failed");
 
         assert_eq!(result.projected_releases().len(), 2);
 
@@ -769,6 +741,7 @@ mod tests {
         let project_provider =
             MockProjectProvider::workspace(vec![("core", "1.0.0"), ("app", "1.0.0")])
                 .with_dependency_edges(vec![("app", "core")]);
+        let loaded = project_provider.loaded_project();
 
         let changeset1 = make_changeset("core", BumpType::Patch, "Fix core");
         let changeset2 = make_changeset("app", BumpType::None, "No version bump for app");
@@ -785,9 +758,7 @@ mod tests {
 
         let operation = make_operation(project_provider, changeset_reader);
 
-        let result = operation
-            .execute(Path::new("/any"))
-            .expect("StatusOperation failed");
+        let result = operation.execute(&loaded).expect("StatusOperation failed");
 
         assert!(
             result.uncovered_dependents().is_empty(),
@@ -804,6 +775,7 @@ mod tests {
             .with_none_bump_behavior(NoneBumpBehavior::PromoteToPatch);
         let project_provider = MockProjectProvider::single_package("my-crate", "1.0.0")
             .with_root_config(custom_config);
+        let loaded = project_provider.loaded_project();
 
         let changeset = make_changeset("my-crate", BumpType::None, "Internal refactor");
         let changeset_reader = MockChangesetReader::new().with_changeset(
@@ -813,9 +785,7 @@ mod tests {
 
         let operation = make_operation(project_provider, changeset_reader);
 
-        let result = operation
-            .execute(Path::new("/any"))
-            .expect("StatusOperation failed");
+        let result = operation.execute(&loaded).expect("StatusOperation failed");
 
         assert!(
             result.none_bump_packages().is_empty(),
@@ -834,6 +804,7 @@ mod tests {
             RootChangesetConfig::default().with_none_bump_behavior(NoneBumpBehavior::Disallow);
         let project_provider = MockProjectProvider::single_package("my-crate", "1.0.0")
             .with_root_config(custom_config);
+        let loaded = project_provider.loaded_project();
 
         let changeset = make_changeset("my-crate", BumpType::None, "Internal refactor");
         let changeset_reader = MockChangesetReader::new().with_changeset(
@@ -843,7 +814,7 @@ mod tests {
 
         let operation = make_operation(project_provider, changeset_reader);
 
-        let result = operation.execute(Path::new("/any"));
+        let result = operation.execute(&loaded);
 
         assert!(matches!(
             result,
@@ -860,6 +831,7 @@ mod tests {
             RootChangesetConfig::default().with_none_bump_behavior(NoneBumpBehavior::Allow);
         let project_provider = MockProjectProvider::single_package("my-crate", "1.0.0")
             .with_root_config(custom_config);
+        let loaded = project_provider.loaded_project();
 
         let changeset = make_changeset("my-crate", BumpType::None, "Internal refactor");
         let changeset_reader = MockChangesetReader::new().with_changeset(
@@ -869,9 +841,7 @@ mod tests {
 
         let operation = make_operation(project_provider, changeset_reader);
 
-        let result = operation
-            .execute(Path::new("/any"))
-            .expect("StatusOperation failed");
+        let result = operation.execute(&loaded).expect("StatusOperation failed");
 
         assert!(
             result
@@ -889,6 +859,7 @@ mod tests {
     fn status_includes_additional_package_in_projected_releases() {
         let project_provider = MockProjectProvider::workspace(vec![("core", "1.0.0")])
             .with_additional_packages(vec![make_package("helm-chart", "1.0.0")]);
+        let loaded = project_provider.loaded_project();
 
         let changeset = make_changeset("helm-chart", BumpType::Patch, "Fix chart template");
         let changeset_reader = MockChangesetReader::new()
@@ -896,9 +867,7 @@ mod tests {
 
         let operation = make_operation(project_provider, changeset_reader);
 
-        let result = operation
-            .execute(Path::new("/any"))
-            .expect("StatusOperation failed");
+        let result = operation.execute(&loaded).expect("StatusOperation failed");
 
         let release = result
             .projected_releases()
@@ -922,13 +891,12 @@ mod tests {
     fn status_lists_additional_package_in_unchanged_when_no_changeset() {
         let project_provider = MockProjectProvider::workspace(vec![("core", "1.0.0")])
             .with_additional_packages(vec![make_package("helm-chart", "1.0.0")]);
+        let loaded = project_provider.loaded_project();
         let changeset_reader = MockChangesetReader::new();
 
         let operation = make_operation(project_provider, changeset_reader);
 
-        let result = operation
-            .execute(Path::new("/any"))
-            .expect("StatusOperation failed");
+        let result = operation.execute(&loaded).expect("StatusOperation failed");
 
         assert_eq!(result.unchanged_packages().len(), 2);
         let names: Vec<&str> = result
@@ -946,6 +914,7 @@ mod tests {
             MockProjectProvider::workspace(vec![("core", "1.0.0"), ("app", "1.0.0")])
                 .with_dependency_edges(vec![("app", "core")])
                 .with_additional_packages(vec![make_package("helm-chart", "1.0.0")]);
+        let loaded = project_provider.loaded_project();
 
         let changeset = make_changeset("core", BumpType::Patch, "Fix core");
         let changeset_reader = MockChangesetReader::new()
@@ -953,9 +922,7 @@ mod tests {
 
         let operation = make_operation(project_provider, changeset_reader);
 
-        let result = operation
-            .execute(Path::new("/any"))
-            .expect("StatusOperation failed");
+        let result = operation.execute(&loaded).expect("StatusOperation failed");
 
         assert!(
             result
@@ -986,6 +953,7 @@ mod tests {
             MockProjectProvider::workspace(vec![("core", "1.0.0"), ("app", "1.0.0")])
                 .with_dependency_edges(vec![("app", "core")])
                 .with_additional_packages(vec![make_package("helm-chart", "1.0.0")]);
+        let loaded = project_provider.loaded_project();
 
         let changeset = make_changeset("helm-chart", BumpType::Minor, "Add new endpoint");
         let changeset_reader = MockChangesetReader::new()
@@ -993,9 +961,7 @@ mod tests {
 
         let operation = make_operation(project_provider, changeset_reader);
 
-        let result = operation
-            .execute(Path::new("/any"))
-            .expect("StatusOperation failed");
+        let result = operation.execute(&loaded).expect("StatusOperation failed");
 
         assert_eq!(
             result.projected_releases().len(),
@@ -1017,6 +983,7 @@ mod tests {
     fn mixed_rust_and_additional_packages_with_changesets() {
         let project_provider = MockProjectProvider::workspace(vec![("core", "1.0.0")])
             .with_additional_packages(vec![make_package("helm-chart", "2.0.0")]);
+        let loaded = project_provider.loaded_project();
 
         let changeset1 = make_changeset("core", BumpType::Patch, "Fix core");
         let changeset2 = make_changeset("helm-chart", BumpType::Minor, "Add endpoint");
@@ -1030,9 +997,7 @@ mod tests {
 
         let operation = make_operation(project_provider, changeset_reader);
 
-        let result = operation
-            .execute(Path::new("/any"))
-            .expect("StatusOperation failed");
+        let result = operation.execute(&loaded).expect("StatusOperation failed");
 
         assert_eq!(result.projected_releases().len(), 2);
 
@@ -1057,12 +1022,13 @@ mod tests {
     fn single_package_never_calls_discover_additional_packages() {
         let project_provider = MockProjectProvider::single_package("my-crate", "1.0.0")
             .with_fail_on_discover_additional();
+        let loaded = project_provider.loaded_project();
         let changeset_reader = MockChangesetReader::new();
 
         let operation = make_operation(project_provider, changeset_reader);
 
         let result = operation
-            .execute(Path::new("/any"))
+            .execute(&loaded)
             .expect("single-package should succeed without calling discover_additional_packages");
 
         assert!(result.changesets().is_empty());

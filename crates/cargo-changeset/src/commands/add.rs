@@ -3,9 +3,9 @@ use std::io::Read as _;
 use std::path::Path;
 
 use changeset_core::BumpType;
+use changeset_operations::LoadedProject;
 use changeset_operations::operations::{AddInput, AddOperation, AddResult};
 use changeset_operations::providers::{FileSystemChangesetIO, FileSystemProjectProvider};
-use changeset_operations::traits::{ChangesetConfigLoader, ProjectDiscoverer};
 use changeset_project::ProjectKind;
 
 use super::AddArgs;
@@ -18,7 +18,8 @@ pub(super) fn run(args: AddArgs, start_path: &Path, writer: &dyn CliWriter) -> R
     validate_package_bump_args(&args.package_bumps)?;
 
     let project_provider = FileSystemProjectProvider::new();
-    let project = project_provider.discover_project(start_path)?;
+    let loaded = LoadedProject::load(&project_provider, start_path)?;
+    let project = loaded.project();
 
     let is_single_package =
         *project.kind() == ProjectKind::SinglePackage && args.packages.is_empty();
@@ -29,8 +30,7 @@ pub(super) fn run(args: AddArgs, start_path: &Path, writer: &dyn CliWriter) -> R
         );
     }
 
-    let (root_config, _) = project_provider.load_configs(&project)?;
-    let none_bump_behavior = root_config.none_bump_behavior();
+    let none_bump_behavior = loaded.root_config().none_bump_behavior();
 
     let changeset_writer = FileSystemChangesetIO::new(project.root());
 
@@ -40,11 +40,11 @@ pub(super) fn run(args: AddArgs, start_path: &Path, writer: &dyn CliWriter) -> R
         let interaction_provider =
             TerminalInteractionProvider::new(args.editor, none_bump_behavior);
         let operation = AddOperation::new(project_provider, changeset_writer, interaction_provider);
-        operation.execute(start_path, &input)?
+        operation.execute(&loaded, &input)?
     } else {
         let interaction_provider = NonInteractiveProvider;
         let operation = AddOperation::new(project_provider, changeset_writer, interaction_provider);
-        operation.execute(start_path, &input)?
+        operation.execute(&loaded, &input)?
     };
 
     print_add_result(&result, writer);

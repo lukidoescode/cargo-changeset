@@ -8,7 +8,6 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
-use changeset_operations::OperationError;
 use changeset_operations::operations::{
     ReleaseInput, ReleaseInputBuilder, ReleaseOperation, ReleaseOutcome,
 };
@@ -16,6 +15,7 @@ use changeset_operations::providers::{
     FileSystemChangelogWriter, FileSystemChangesetIO, FileSystemManifestWriter,
     FileSystemProjectProvider, FileSystemReleaseStateIO, Git2Provider,
 };
+use changeset_operations::{LoadedProject, OperationError};
 use tempfile::TempDir;
 
 fn create_single_package_project() -> TempDir {
@@ -261,6 +261,7 @@ fn run_release_with_input(
     input: &ReleaseInput,
 ) -> Result<ReleaseOutcome, OperationError> {
     let project_provider = FileSystemProjectProvider::new();
+    let loaded = LoadedProject::load(&project_provider, dir.path())?;
     let changeset_reader = FileSystemChangesetIO::new(dir.path());
     let manifest_writer = FileSystemManifestWriter::new();
     let changelog_writer = FileSystemChangelogWriter::new();
@@ -276,7 +277,7 @@ fn run_release_with_input(
         release_state_io,
     );
 
-    operation.execute(dir.path(), input)
+    operation.execute(&loaded, input)
 }
 
 // =============================================================================
@@ -583,6 +584,7 @@ fn system_test_no_rollback_needed_for_dry_run() {
     let initial_commit_count = git_log_count(&dir);
 
     let project_provider = FileSystemProjectProvider::new();
+    let loaded = LoadedProject::load(&project_provider, dir.path()).expect("project should load");
     let changeset_reader = FileSystemChangesetIO::new(dir.path());
     let manifest_writer = FileSystemManifestWriter::new();
     let changelog_writer = FileSystemChangelogWriter::new();
@@ -603,7 +605,7 @@ fn system_test_no_rollback_needed_for_dry_run() {
         .expect("all fields have defaults");
 
     let result = operation
-        .execute(dir.path(), &input)
+        .execute(&loaded, &input)
         .expect("dry run should succeed");
 
     let ReleaseOutcome::DryRun(output) = result else {

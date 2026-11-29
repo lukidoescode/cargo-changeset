@@ -1,10 +1,10 @@
 use std::path::Path;
 
+use changeset_operations::LoadedProject;
 use changeset_operations::operations::{VerifyInputBuilder, VerifyOperation, VerifyOutcome};
 use changeset_operations::providers::{
     FileSystemChangesetIO, FileSystemProjectProvider, Git2Provider,
 };
-use changeset_operations::traits::{ChangesetConfigLoader, ProjectDiscoverer};
 
 use super::VerifyArgs;
 use crate::error::{CliError, Result};
@@ -12,17 +12,17 @@ use crate::output::{CliWriter, OutputFormatter, PlainTextFormatter};
 
 pub(super) fn run(args: VerifyArgs, start_path: &Path, writer: &dyn CliWriter) -> Result<()> {
     let project_provider = FileSystemProjectProvider::new();
-    let project = project_provider.discover_project(start_path)?;
-    let (root_config, _) = project_provider.load_configs(&project)?;
+    let loaded = LoadedProject::load(&project_provider, start_path)?;
+    let project_root = loaded.project().root();
 
-    let git_provider = Git2Provider::new(project.root())?;
-    let changeset_reader = FileSystemChangesetIO::new(project.root());
+    let git_provider = Git2Provider::new(project_root)?;
+    let changeset_reader = FileSystemChangesetIO::new(project_root);
 
     let operation = VerifyOperation::new(project_provider, git_provider, changeset_reader);
 
     let base = args
         .base
-        .unwrap_or_else(|| root_config.base_branch().to_string());
+        .unwrap_or_else(|| loaded.root_config().base_branch().to_string());
 
     let input = VerifyInputBuilder::default()
         .base(base)
@@ -33,7 +33,7 @@ pub(super) fn run(args: VerifyArgs, start_path: &Path, writer: &dyn CliWriter) -
         .build()
         .expect("all fields have defaults");
 
-    let result = operation.execute(start_path, &input)?;
+    let result = operation.execute(&loaded, &input)?;
 
     if result.is_dirty() && !args.quiet {
         writer.warn_stderr(

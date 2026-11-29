@@ -9,6 +9,7 @@ use semver::Version;
 
 use super::saga_data::WorkspaceVersionConversion;
 use super::tag_naming::ReleaseTagNamer;
+use crate::LoadedProject;
 use crate::types::{PackageReleaseConfig, PackageVersion};
 
 #[derive(Default)]
@@ -325,8 +326,8 @@ pub(crate) struct GitOptions {
     pub(crate) should_delete_changesets: bool,
 }
 
-pub(super) enum PrepareResult {
-    Ready(Box<ReleaseContext>),
+pub(super) enum PrepareResult<'a> {
+    Ready(Box<ReleaseContext<'a>>),
     EarlyReturn(Box<ReleaseOutcome>),
 }
 
@@ -337,9 +338,8 @@ pub(crate) struct ReleaseClassification {
     pub(crate) is_prerelease_release: bool,
 }
 
-pub(super) struct ReleaseContext {
-    pub(super) project: changeset_project::CargoProject,
-    pub(super) root_config: changeset_project::RootChangesetConfig,
+pub(super) struct ReleaseContext<'a> {
+    pub(super) loaded: &'a LoadedProject,
     pub(super) changeset_dir: PathBuf,
     pub(super) changeset_files: Vec<PathBuf>,
     pub(super) prerelease_state: Option<changeset_project::PrereleaseState>,
@@ -352,7 +352,6 @@ pub(super) struct ReleaseContext {
     pub(super) workspace_version_conversion: Option<WorkspaceVersionConversion>,
     pub(super) additional_packages: Vec<PackageInfo>,
     pub(super) all_packages: Vec<PackageInfo>,
-    pub(super) package_configs: HashMap<String, changeset_project::PackageChangesetConfig>,
 }
 
 #[derive(Debug, Clone)]

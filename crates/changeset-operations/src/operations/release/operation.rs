@@ -25,18 +25,17 @@ use super::types::{
     ReleaseContext, ReleaseInput, ReleaseOutcome, ReleaseOutput, ReleasePlan,
 };
 use super::validator::{ReleaseCliInput, ReleaseValidator};
-use crate::Result;
 use crate::error::OperationError;
 use crate::none_bump;
 use crate::operations::changelog_aggregation::ChangesetAggregator;
 use crate::planner::VersionPlanner;
 use crate::traits::{
-    AdditionalPackageDiscoverer, ChangelogWriter, ChangesetConfigLoader, ChangesetReader,
-    ChangesetWriter, DependencyGraphProvider, ExternalManifestVersionReader,
-    ExternalManifestVersionWriter, FullGitProvider, FullManifestWriter, ProjectDiscoverer,
-    ReleaseStateIO,
+    AdditionalPackageDiscoverer, ChangelogWriter, ChangesetReader, ChangesetWriter,
+    DependencyGraphProvider, ExternalManifestVersionReader, ExternalManifestVersionWriter,
+    FullGitProvider, FullManifestWriter, ReleaseStateIO,
 };
 use crate::types::PackageVersion;
+use crate::{LoadedProject, Result};
 
 pub struct ReleaseOperation<P, RW, M, C, G, S> {
     project_provider: P,
@@ -49,10 +48,7 @@ pub struct ReleaseOperation<P, RW, M, C, G, S> {
 
 impl<P, RW, M, C, G, S> ReleaseOperation<P, RW, M, C, G, S>
 where
-    P: ProjectDiscoverer
-        + ChangesetConfigLoader
-        + AdditionalPackageDiscoverer
-        + DependencyGraphProvider,
+    P: AdditionalPackageDiscoverer + DependencyGraphProvider,
     RW: ChangesetReader + ChangesetWriter + Send + Sync + 'static,
     M: FullManifestWriter
         + ExternalManifestVersionWriter
@@ -107,8 +103,8 @@ where
         package_lookup: &IndexMap<String, PackageInfo>,
     ) -> Result<Vec<ChangelogUpdate>> {
         let today = Local::now().date_naive();
-        let project_root = context.project.root();
-        let changelog_config = context.root_config.changelog_config();
+        let project_root = context.loaded.project().root();
+        let changelog_config = context.loaded.root_config().changelog_config();
         let comparison_urls = super::loading::resolve_repo_info(
             self.git_provider.as_ref(),
             project_root,
@@ -166,10 +162,10 @@ where
 
     /// # Errors
     ///
-    /// Propagates errors from project discovery, changeset parsing, version
-    /// planning, changelog generation, and git operations.
-    pub fn execute(&self, start_path: &Path, input: &ReleaseInput) -> Result<ReleaseOutcome> {
-        let context = match self.prepare_release_context(start_path, input)? {
+    /// Propagates errors from additional package discovery, changeset parsing,
+    /// version planning, changelog generation, and git operations.
+    pub fn execute(&self, loaded: &LoadedProject, input: &ReleaseInput) -> Result<ReleaseOutcome> {
+        let context = match self.prepare_release_context(loaded, input)? {
             PrepareResult::Ready(ctx) => *ctx,
             PrepareResult::EarlyReturn(outcome) => return Ok(*outcome),
         };
@@ -183,21 +179,20 @@ where
         self.execute_release(&context, plan)
     }
 
-    fn prepare_release_context(
+    fn prepare_release_context<'a>(
         &self,
-        start_path: &Path,
+        loaded: &'a LoadedProject,
         input: &ReleaseInput,
-    ) -> Result<PrepareResult> {
-        let project = self.project_provider.discover_project(start_path)?;
-        let (root_config, package_configs) = self.project_provider.load_configs(&project)?;
+    ) -> Result<PrepareResult<'a>> {
+        let project = loaded.project();
+        let root_config = loaded.root_config();
 
         let additional_packages = crate::operations::discover_additional_packages_if_workspace(
             &self.project_provider,
-            &project,
-            &root_config,
+            loaded,
         )?;
 
-        let changeset_dir = project.root().join(root_config.changeset_dir());
+        let changeset_dir = loaded.changeset_dir();
         let changeset_files = self.changeset_io.list_changesets(&changeset_dir)?;
 
         let prerelease_state = self
@@ -217,8 +212,8 @@ where
         let all_package_names: std::collections::HashSet<String> =
             all_packages.iter().map(|p| p.name().clone()).collect();
         changeset_project::validate_version_tracking_dependencies(
-            &root_config,
-            &package_configs,
+            root_config,
+            loaded.package_configs(),
             &all_package_names,
         )?;
 
@@ -273,8 +268,7 @@ where
             collect_workspace_version_conversion(project.packages(), &inherited_packages);
 
         Ok(PrepareResult::Ready(Box::new(ReleaseContext {
-            project,
-            root_config,
+            loaded,
             changeset_dir,
             changeset_files,
             prerelease_state,
@@ -291,7 +285,6 @@ where
             workspace_version_conversion,
             additional_packages,
             all_packages,
-            package_configs,
         })))
     }
 
@@ -312,8 +305,11 @@ where
         } else {
             let changesets = none_bump::apply_none_bump_behavior(
                 changesets,
-                context.root_config.none_bump_behavior(),
-                context.root_config.none_bump_promote_message_template(),
+                context.loaded.root_config().none_bump_behavior(),
+                context
+                    .loaded
+                    .root_config()
+                    .none_bump_promote_message_template(),
             )?;
 
             aggregator = ChangesetAggregator::new();
@@ -333,21 +329,21 @@ where
                 &changesets,
                 all_packages,
                 &context.per_package_config,
-                context.root_config.zero_version_behavior(),
+                context.loaded.root_config().zero_version_behavior(),
             )?
             .releases()
             .clone();
 
             let mut graph = self
                 .project_provider
-                .build_dependency_graph(&context.project)?;
+                .build_dependency_graph(context.loaded.project())?;
 
             let additional_names = context.additional_packages.iter().map(|p| p.name().clone());
             graph.add_members(additional_names);
 
             let tracking_info = changeset_project::collect_version_tracking_info(
-                &context.root_config,
-                &context.package_configs,
+                context.loaded.root_config(),
+                context.loaded.package_configs(),
             );
             let edges = changeset_project::tracking_edges(&tracking_info);
             graph.extend_with_edges(&edges);
@@ -356,13 +352,16 @@ where
                 base_releases,
                 &graph,
                 &context.all_packages,
-                context.root_config.zero_version_behavior(),
+                context.loaded.root_config().zero_version_behavior(),
             )?;
 
             populate_dependency_update_entries(
                 &expanded,
                 &graph,
-                context.root_config.dependency_bump_changelog_template(),
+                context
+                    .loaded
+                    .root_config()
+                    .dependency_bump_changelog_template(),
                 &mut aggregator,
             );
 
@@ -370,7 +369,8 @@ where
         };
 
         let mut package_lookup: IndexMap<_, _> = context
-            .project
+            .loaded
+            .project()
             .packages()
             .iter()
             .map(|p| (p.name().clone(), p.clone()))
@@ -386,10 +386,10 @@ where
             (Vec::new(), Vec::new())
         } else {
             let strategy = super::changelog_strategy::strategy_for(
-                context.root_config.changelog_config().changelog(),
+                context.loaded.root_config().changelog_config().changelog(),
             );
             let backups = self.capture_changelog_state(
-                context.project.root(),
+                context.loaded.project().root(),
                 strategy.as_ref(),
                 &planned_releases,
                 &package_lookup,
@@ -438,14 +438,19 @@ where
         }
 
         let additional_package_manifests: IndexMap<String, AdditionalManifestInfo> = context
-            .root_config
+            .loaded
+            .root_config()
             .additional_packages()
             .iter()
             .map(|decl| {
                 (
                     decl.name().clone(),
                     AdditionalManifestInfo {
-                        manifest_path: context.project.root().join(decl.manifest().file_path()),
+                        manifest_path: context
+                            .loaded
+                            .project()
+                            .root()
+                            .join(decl.manifest().file_path()),
                         format: decl.manifest().format(),
                         version_field_path: decl.manifest().version_field_path().clone(),
                     },
@@ -454,11 +459,11 @@ where
             .collect();
 
         let tracking_info = changeset_project::collect_version_tracking_info(
-            &context.root_config,
-            &context.package_configs,
+            context.loaded.root_config(),
+            context.loaded.package_configs(),
         );
 
-        let project_root = context.project.root();
+        let project_root = context.loaded.project().root();
         let version_tracking_writes: Vec<VersionTrackingWrite> = tracking_info
             .iter()
             .filter_map(|entry| {
@@ -477,7 +482,11 @@ where
 
         let saga_data = ReleaseSagaData::new(
             context.changeset_dir.clone(),
-            context.project.root().join(CARGO_MANIFEST_FILENAME),
+            context
+                .loaded
+                .project()
+                .root()
+                .join(CARGO_MANIFEST_FILENAME),
             plan.output.planned_releases().clone(),
             package_paths,
             plan.output.changelog_updates().clone(),
@@ -521,7 +530,7 @@ where
         type Tags<G, M, RW, S, CW> = CreateTagsStep<G, M, RW, S, CW>;
         type UpdateState<G, M, RW, S, CW> = UpdateReleaseStateStep<G, M, RW, S, CW>;
 
-        let git_config = context.root_config.git_config();
+        let git_config = context.loaded.root_config().git_config();
 
         let saga = SagaBuilder::new()
             .first_step(RestoreChangelogs::<G, M, RW, S, C>::new())
@@ -543,7 +552,7 @@ where
             .then(UpdateState::<G, M, RW, S, C>::new())
             .build();
 
-        let saga_context = self.create_saga_context(context.project.root());
+        let saga_context = self.create_saga_context(context.loaded.project().root());
         saga.execute(&saga_context, saga_data).map_err(Into::into)
     }
 
@@ -647,10 +656,7 @@ mod tests {
         manifest_writer: M,
     ) -> ReleaseOperation<P, RW, M, MockChangelogWriter, MockGitProvider, MockReleaseStateIO>
     where
-        P: ProjectDiscoverer
-            + ChangesetConfigLoader
-            + AdditionalPackageDiscoverer
-            + DependencyGraphProvider,
+        P: AdditionalPackageDiscoverer + DependencyGraphProvider,
         RW: ChangesetReader + ChangesetWriter + Send + Sync + 'static,
         M: FullManifestWriter
             + ExternalManifestVersionWriter
@@ -672,13 +678,14 @@ mod tests {
     #[test]
     fn returns_no_changesets_when_empty() {
         let project_provider = MockProjectProvider::single_package("my-crate", "1.0.0");
+        let loaded = project_provider.loaded_project();
         let changeset_reader = MockChangesetReader::new();
         let manifest_writer = MockManifestWriter::new();
 
         let operation = make_operation(project_provider, changeset_reader, manifest_writer);
 
         let result = operation
-            .execute(Path::new("/any"), &default_input())
+            .execute(&loaded, &default_input())
             .expect("execute failed");
 
         assert!(matches!(result, ReleaseOutcome::NoChangesets));
@@ -687,6 +694,7 @@ mod tests {
     #[test]
     fn calculates_single_patch_bump() {
         let project_provider = MockProjectProvider::single_package("my-crate", "1.0.0");
+        let loaded = project_provider.loaded_project();
         let changeset = make_changeset("my-crate", BumpType::Patch, "Fix a bug");
         let changeset_reader = MockChangesetReader::new()
             .with_changeset(PathBuf::from(".changeset/changesets/fix.md"), changeset);
@@ -695,7 +703,7 @@ mod tests {
         let operation = make_operation(project_provider, changeset_reader, manifest_writer);
 
         let result = operation
-            .execute(Path::new("/any"), &default_input())
+            .execute(&loaded, &default_input())
             .expect("execute failed");
 
         let ReleaseOutcome::DryRun(output) = result else {
@@ -713,6 +721,7 @@ mod tests {
     #[test]
     fn takes_maximum_bump_from_multiple_changesets() {
         let project_provider = MockProjectProvider::single_package("my-crate", "1.2.3");
+        let loaded = project_provider.loaded_project();
         let changeset1 = make_changeset("my-crate", BumpType::Patch, "Fix bug");
         let changeset2 = make_changeset("my-crate", BumpType::Minor, "Add feature");
 
@@ -728,7 +737,7 @@ mod tests {
         let operation = make_operation(project_provider, changeset_reader, manifest_writer);
 
         let result = operation
-            .execute(Path::new("/any"), &default_input())
+            .execute(&loaded, &default_input())
             .expect("execute failed");
 
         let ReleaseOutcome::DryRun(output) = result else {
@@ -745,6 +754,7 @@ mod tests {
     fn handles_workspace_with_multiple_packages() {
         let project_provider =
             MockProjectProvider::workspace(vec![("crate-a", "1.0.0"), ("crate-b", "2.0.0")]);
+        let loaded = project_provider.loaded_project();
 
         let changeset1 = make_changeset("crate-a", BumpType::Minor, "Add feature to A");
         let changeset2 = make_changeset("crate-b", BumpType::Major, "Breaking change in B");
@@ -764,7 +774,7 @@ mod tests {
         let operation = make_operation(project_provider, changeset_reader, manifest_writer);
 
         let result = operation
-            .execute(Path::new("/any"), &default_input())
+            .execute(&loaded, &default_input())
             .expect("execute failed");
 
         let ReleaseOutcome::DryRun(output) = result else {
@@ -796,6 +806,7 @@ mod tests {
             ("crate-b", "2.0.0"),
             ("crate-c", "3.0.0"),
         ]);
+        let loaded = project_provider.loaded_project();
 
         let changeset = make_changeset("crate-a", BumpType::Patch, "Fix crate-a");
         let changeset_reader = MockChangesetReader::new()
@@ -805,7 +816,7 @@ mod tests {
         let operation = make_operation(project_provider, changeset_reader, manifest_writer);
 
         let result = operation
-            .execute(Path::new("/any"), &default_input())
+            .execute(&loaded, &default_input())
             .expect("execute failed");
 
         let ReleaseOutcome::DryRun(output) = result else {
@@ -821,6 +832,7 @@ mod tests {
     #[test]
     fn tracks_consumed_changeset_files() {
         let project_provider = MockProjectProvider::single_package("my-crate", "1.0.0");
+        let loaded = project_provider.loaded_project();
         let changeset1 = make_changeset("my-crate", BumpType::Patch, "Fix 1");
         let changeset2 = make_changeset("my-crate", BumpType::Patch, "Fix 2");
 
@@ -833,7 +845,7 @@ mod tests {
         let operation = make_operation(project_provider, changeset_reader, manifest_writer);
 
         let result = operation
-            .execute(Path::new("/any"), &default_input())
+            .execute(&loaded, &default_input())
             .expect("execute failed");
 
         let ReleaseOutcome::DryRun(output) = result else {
@@ -846,6 +858,7 @@ mod tests {
     #[test]
     fn returns_executed_when_not_dry_run() {
         let project_provider = MockProjectProvider::single_package("my-crate", "1.0.0");
+        let loaded = project_provider.loaded_project();
         let changeset = make_changeset("my-crate", BumpType::Patch, "Fix");
         let changeset_reader = MockChangesetReader::new()
             .with_changeset(PathBuf::from(".changeset/changesets/fix.md"), changeset);
@@ -859,9 +872,7 @@ mod tests {
             .build()
             .expect("all fields have defaults");
 
-        let result = operation
-            .execute(Path::new("/any"), &input)
-            .expect("execute failed");
+        let result = operation.execute(&loaded, &input).expect("execute failed");
 
         assert!(matches!(result, ReleaseOutcome::Executed(_)));
     }
@@ -871,6 +882,7 @@ mod tests {
         use std::sync::Arc;
 
         let project_provider = MockProjectProvider::single_package("my-crate", "1.0.0");
+        let loaded = project_provider.loaded_project();
         let changeset = make_changeset("my-crate", BumpType::Minor, "Add feature");
         let changeset_reader = MockChangesetReader::new()
             .with_changeset(PathBuf::from(".changeset/changesets/feature.md"), changeset);
@@ -891,9 +903,8 @@ mod tests {
             .build()
             .expect("all fields have defaults");
 
-        let ReleaseOutcome::Executed(output) = operation
-            .execute(Path::new("/any"), &input)
-            .expect("execute failed")
+        let ReleaseOutcome::Executed(output) =
+            operation.execute(&loaded, &input).expect("execute failed")
         else {
             panic!("expected Executed outcome");
         };
@@ -913,6 +924,7 @@ mod tests {
     #[test]
     fn returns_error_when_inherited_without_convert_flag() {
         let project_provider = MockProjectProvider::single_package("my-crate", "1.0.0");
+        let loaded = project_provider.loaded_project();
         let changeset = make_changeset("my-crate", BumpType::Patch, "Fix");
         let changeset_reader = MockChangesetReader::new()
             .with_changeset(PathBuf::from(".changeset/changesets/fix.md"), changeset);
@@ -927,7 +939,7 @@ mod tests {
             .build()
             .expect("all fields have defaults");
 
-        let result = operation.execute(Path::new("/any"), &input);
+        let result = operation.execute(&loaded, &input);
 
         assert!(matches!(
             result,
@@ -938,6 +950,7 @@ mod tests {
     #[test]
     fn allows_inherited_with_convert_flag() {
         let project_provider = MockProjectProvider::single_package("my-crate", "1.0.0");
+        let loaded = project_provider.loaded_project();
         let changeset = make_changeset("my-crate", BumpType::Patch, "Fix");
         let changeset_reader = MockChangesetReader::new()
             .with_changeset(PathBuf::from(".changeset/changesets/fix.md"), changeset);
@@ -953,7 +966,7 @@ mod tests {
             .build()
             .expect("all fields have defaults");
 
-        let result = operation.execute(Path::new("/any"), &input);
+        let result = operation.execute(&loaded, &input);
 
         assert!(result.is_ok());
     }
@@ -963,6 +976,7 @@ mod tests {
         use std::sync::Arc;
 
         let project_provider = MockProjectProvider::single_package("my-crate", "1.0.0");
+        let loaded = project_provider.loaded_project();
         let changeset = make_changeset("my-crate", BumpType::Patch, "Fix");
         let changeset_reader = MockChangesetReader::new()
             .with_changeset(PathBuf::from(".changeset/changesets/fix.md"), changeset);
@@ -987,9 +1001,8 @@ mod tests {
             .build()
             .expect("all fields have defaults");
 
-        let ReleaseOutcome::Executed(_) = operation
-            .execute(Path::new("/any"), &input)
-            .expect("execute failed")
+        let ReleaseOutcome::Executed(_) =
+            operation.execute(&loaded, &input).expect("execute failed")
         else {
             panic!("expected Executed outcome");
         };
@@ -1006,6 +1019,7 @@ mod tests {
 
         let project_provider =
             MockProjectProvider::workspace(vec![("crate-a", "1.0.0"), ("crate-b", "1.0.0")]);
+        let loaded = project_provider.loaded_project();
         let changeset = make_changeset("crate-a", BumpType::Minor, "Add feature");
         let changeset_reader = MockChangesetReader::new()
             .with_changeset(PathBuf::from(".changeset/changesets/feature.md"), changeset);
@@ -1032,9 +1046,8 @@ mod tests {
             .build()
             .expect("all fields have defaults");
 
-        let ReleaseOutcome::Executed(_) = operation
-            .execute(Path::new("/any"), &input)
-            .expect("execute failed")
+        let ReleaseOutcome::Executed(_) =
+            operation.execute(&loaded, &input).expect("execute failed")
         else {
             panic!("expected Executed outcome");
         };
@@ -1054,16 +1067,20 @@ mod tests {
         );
     }
 
-    fn make_inherited_workspace_operation() -> ReleaseOperation<
-        MockProjectProvider,
-        MockChangesetReader,
-        MockManifestWriter,
-        MockChangelogWriter,
-        MockGitProvider,
-        MockReleaseStateIO,
-    > {
+    fn make_inherited_workspace_operation() -> (
+        LoadedProject,
+        ReleaseOperation<
+            MockProjectProvider,
+            MockChangesetReader,
+            MockManifestWriter,
+            MockChangelogWriter,
+            MockGitProvider,
+            MockReleaseStateIO,
+        >,
+    ) {
         let project_provider =
             MockProjectProvider::workspace(vec![("crate-a", "1.0.0"), ("crate-b", "1.0.0")]);
+        let loaded = project_provider.loaded_project();
         let changeset = make_changeset("crate-a", BumpType::Patch, "Fix");
         let changeset_reader = MockChangesetReader::new()
             .with_changeset(PathBuf::from(".changeset/changesets/fix.md"), changeset);
@@ -1071,7 +1088,10 @@ mod tests {
             PathBuf::from("/mock/workspace/crates/crate-a/Cargo.toml"),
             PathBuf::from("/mock/workspace/crates/crate-b/Cargo.toml"),
         ]);
-        make_operation(project_provider, changeset_reader, manifest_writer)
+        (
+            loaded,
+            make_operation(project_provider, changeset_reader, manifest_writer),
+        )
     }
 
     fn expected_inherited_version_conversion() -> InheritedVersionConversion {
@@ -1083,16 +1103,15 @@ mod tests {
 
     #[test]
     fn dry_run_reports_inherited_version_conversion() {
-        let operation = make_inherited_workspace_operation();
+        let (loaded, operation) = make_inherited_workspace_operation();
         let input = ReleaseInputBuilder::default()
             .dry_run(true)
             .convert_inherited(true)
             .build()
             .expect("all fields have defaults");
 
-        let ReleaseOutcome::DryRun(output) = operation
-            .execute(Path::new("/any"), &input)
-            .expect("execute failed")
+        let ReleaseOutcome::DryRun(output) =
+            operation.execute(&loaded, &input).expect("execute failed")
         else {
             panic!("expected DryRun outcome");
         };
@@ -1105,7 +1124,7 @@ mod tests {
 
     #[test]
     fn executed_release_reports_inherited_version_conversion() {
-        let operation = make_inherited_workspace_operation();
+        let (loaded, operation) = make_inherited_workspace_operation();
         let input = ReleaseInputBuilder::default()
             .convert_inherited(true)
             .no_commit(true)
@@ -1114,9 +1133,8 @@ mod tests {
             .build()
             .expect("all fields have defaults");
 
-        let ReleaseOutcome::Executed(output) = operation
-            .execute(Path::new("/any"), &input)
-            .expect("execute failed")
+        let ReleaseOutcome::Executed(output) =
+            operation.execute(&loaded, &input).expect("execute failed")
         else {
             panic!("expected Executed outcome");
         };
@@ -1131,6 +1149,7 @@ mod tests {
     fn release_without_inherited_versions_reports_no_conversion() {
         let project_provider =
             MockProjectProvider::workspace(vec![("crate-a", "1.0.0"), ("crate-b", "1.0.0")]);
+        let loaded = project_provider.loaded_project();
         let changeset = make_changeset("crate-a", BumpType::Patch, "Fix");
         let changeset_reader = MockChangesetReader::new()
             .with_changeset(PathBuf::from(".changeset/changesets/fix.md"), changeset);
@@ -1145,9 +1164,8 @@ mod tests {
             .build()
             .expect("all fields have defaults");
 
-        let ReleaseOutcome::DryRun(output) = operation
-            .execute(Path::new("/any"), &input)
-            .expect("execute failed")
+        let ReleaseOutcome::DryRun(output) =
+            operation.execute(&loaded, &input).expect("execute failed")
         else {
             panic!("expected DryRun outcome");
         };
@@ -1158,6 +1176,7 @@ mod tests {
     #[test]
     fn errors_on_dirty_working_tree_when_commit_enabled() {
         let project_provider = MockProjectProvider::single_package("my-crate", "1.0.0");
+        let loaded = project_provider.loaded_project();
         let changeset = make_changeset("my-crate", BumpType::Patch, "Fix");
         let changeset_reader = MockChangesetReader::new()
             .with_changeset(PathBuf::from(".changeset/changesets/fix.md"), changeset);
@@ -1178,7 +1197,7 @@ mod tests {
             .build()
             .expect("all fields have defaults");
 
-        let result = operation.execute(Path::new("/any"), &input);
+        let result = operation.execute(&loaded, &input);
 
         assert!(matches!(result, Err(OperationError::DirtyWorkingTree)));
     }
@@ -1186,6 +1205,7 @@ mod tests {
     #[test]
     fn allows_dirty_tree_with_no_commit() {
         let project_provider = MockProjectProvider::single_package("my-crate", "1.0.0");
+        let loaded = project_provider.loaded_project();
         let changeset = make_changeset("my-crate", BumpType::Patch, "Fix");
         let changeset_reader = MockChangesetReader::new()
             .with_changeset(PathBuf::from(".changeset/changesets/fix.md"), changeset);
@@ -1207,7 +1227,7 @@ mod tests {
             .build()
             .expect("all fields have defaults");
 
-        let result = operation.execute(Path::new("/any"), &input);
+        let result = operation.execute(&loaded, &input);
 
         assert!(result.is_ok());
     }
@@ -1215,6 +1235,7 @@ mod tests {
     #[test]
     fn allows_dirty_tree_in_dry_run() {
         let project_provider = MockProjectProvider::single_package("my-crate", "1.0.0");
+        let loaded = project_provider.loaded_project();
         let changeset = make_changeset("my-crate", BumpType::Patch, "Fix");
         let changeset_reader = MockChangesetReader::new()
             .with_changeset(PathBuf::from(".changeset/changesets/fix.md"), changeset);
@@ -1234,7 +1255,7 @@ mod tests {
             .build()
             .expect("all fields have defaults");
 
-        let result = operation.execute(Path::new("/any"), &input);
+        let result = operation.execute(&loaded, &input);
 
         assert!(result.is_ok());
     }
@@ -1244,6 +1265,7 @@ mod tests {
         use std::sync::Arc;
 
         let project_provider = MockProjectProvider::single_package("my-crate", "1.0.0");
+        let loaded = project_provider.loaded_project();
         let changeset = make_changeset("my-crate", BumpType::Minor, "Add feature");
         let changeset_reader = MockChangesetReader::new()
             .with_changeset(PathBuf::from(".changeset/changesets/feature.md"), changeset);
@@ -1264,9 +1286,8 @@ mod tests {
             .build()
             .expect("all fields have defaults");
 
-        let ReleaseOutcome::Executed(output) = operation
-            .execute(Path::new("/any"), &input)
-            .expect("execute failed")
+        let ReleaseOutcome::Executed(output) =
+            operation.execute(&loaded, &input).expect("execute failed")
         else {
             panic!("expected Executed outcome");
         };
@@ -1283,6 +1304,7 @@ mod tests {
 
         let project_provider =
             MockProjectProvider::workspace(vec![("crate-a", "1.0.0"), ("crate-b", "2.0.0")]);
+        let loaded = project_provider.loaded_project();
         let changeset1 = make_changeset("crate-a", BumpType::Patch, "Fix A");
         let changeset2 = make_changeset("crate-b", BumpType::Patch, "Fix B");
         let changeset_reader = MockChangesetReader::new().with_changesets(vec![
@@ -1305,9 +1327,8 @@ mod tests {
             .build()
             .expect("all fields have defaults");
 
-        let ReleaseOutcome::Executed(output) = operation
-            .execute(Path::new("/any"), &input)
-            .expect("execute failed")
+        let ReleaseOutcome::Executed(output) =
+            operation.execute(&loaded, &input).expect("execute failed")
         else {
             panic!("expected Executed outcome");
         };
@@ -1329,6 +1350,7 @@ mod tests {
         use std::sync::Arc;
 
         let project_provider = MockProjectProvider::single_package("my-crate", "1.0.0");
+        let loaded = project_provider.loaded_project();
         let changeset = make_changeset("my-crate", BumpType::Patch, "Fix");
         let changeset_reader = MockChangesetReader::new()
             .with_changeset(PathBuf::from(".changeset/changesets/fix.md"), changeset);
@@ -1349,9 +1371,8 @@ mod tests {
             .build()
             .expect("all fields have defaults");
 
-        let ReleaseOutcome::Executed(output) = operation
-            .execute(Path::new("/any"), &input)
-            .expect("execute failed")
+        let ReleaseOutcome::Executed(output) =
+            operation.execute(&loaded, &input).expect("execute failed")
         else {
             panic!("expected Executed outcome");
         };
@@ -1366,6 +1387,7 @@ mod tests {
         use std::sync::Arc;
 
         let project_provider = MockProjectProvider::single_package("my-crate", "1.0.0");
+        let loaded = project_provider.loaded_project();
         let changeset = make_changeset("my-crate", BumpType::Patch, "Fix");
         let changeset_reader = MockChangesetReader::new()
             .with_changeset(PathBuf::from(".changeset/changesets/fix.md"), changeset);
@@ -1385,9 +1407,8 @@ mod tests {
             .build()
             .expect("all fields have defaults");
 
-        let ReleaseOutcome::Executed(output) = operation
-            .execute(Path::new("/any"), &input)
-            .expect("execute failed")
+        let ReleaseOutcome::Executed(output) =
+            operation.execute(&loaded, &input).expect("execute failed")
         else {
             panic!("expected Executed outcome");
         };
@@ -1406,6 +1427,7 @@ mod tests {
         use std::sync::Arc;
 
         let project_provider = MockProjectProvider::single_package("my-crate", "1.0.0");
+        let loaded = project_provider.loaded_project();
         let changeset = make_changeset("my-crate", BumpType::Patch, "Fix");
         let changeset_reader = MockChangesetReader::new()
             .with_changeset(PathBuf::from(".changeset/changesets/fix.md"), changeset);
@@ -1426,9 +1448,8 @@ mod tests {
             .build()
             .expect("all fields have defaults");
 
-        let ReleaseOutcome::Executed(output) = operation
-            .execute(Path::new("/any"), &input)
-            .expect("execute failed")
+        let ReleaseOutcome::Executed(output) =
+            operation.execute(&loaded, &input).expect("execute failed")
         else {
             panic!("expected Executed outcome");
         };
@@ -1446,6 +1467,7 @@ mod tests {
         use std::sync::Arc;
 
         let project_provider = MockProjectProvider::single_package("my-crate", "1.0.0");
+        let loaded = project_provider.loaded_project();
         let changeset = make_changeset("my-crate", BumpType::Patch, "Fix");
         let changeset_reader = MockChangesetReader::new()
             .with_changeset(PathBuf::from(".changeset/changesets/fix.md"), changeset);
@@ -1467,9 +1489,8 @@ mod tests {
             .build()
             .expect("all fields have defaults");
 
-        let ReleaseOutcome::Executed(output) = operation
-            .execute(Path::new("/any"), &input)
-            .expect("execute failed")
+        let ReleaseOutcome::Executed(output) =
+            operation.execute(&loaded, &input).expect("execute failed")
         else {
             panic!("expected Executed outcome");
         };
@@ -1486,6 +1507,7 @@ mod tests {
         use std::sync::Arc;
 
         let project_provider = MockProjectProvider::single_package("my-crate", "1.0.0");
+        let loaded = project_provider.loaded_project();
         let changeset1 = make_changeset("my-crate", BumpType::Patch, "Fix 1");
         let changeset2 = make_changeset("my-crate", BumpType::Patch, "Fix 2");
         let changeset_reader = MockChangesetReader::new().with_changesets(vec![
@@ -1508,9 +1530,7 @@ mod tests {
             .build()
             .expect("all fields have defaults");
 
-        let _ = operation
-            .execute(Path::new("/any"), &input)
-            .expect("execute failed");
+        let _ = operation.execute(&loaded, &input).expect("execute failed");
 
         let staged = git_provider.staged_files();
         assert!(
@@ -1532,6 +1552,7 @@ mod tests {
             .with_git_config(GitConfig::default().with_changes_in_body(false));
         let project_provider = MockProjectProvider::single_package("my-crate", "1.0.0")
             .with_root_config(custom_config);
+        let loaded = project_provider.loaded_project();
         let changeset = make_changeset("my-crate", BumpType::Minor, "Add feature");
         let changeset_reader = MockChangesetReader::new()
             .with_changeset(PathBuf::from(".changeset/changesets/feature.md"), changeset);
@@ -1552,9 +1573,8 @@ mod tests {
             .build()
             .expect("all fields have defaults");
 
-        let ReleaseOutcome::Executed(output) = operation
-            .execute(Path::new("/any"), &input)
-            .expect("execute failed")
+        let ReleaseOutcome::Executed(output) =
+            operation.execute(&loaded, &input).expect("execute failed")
         else {
             panic!("expected Executed outcome");
         };
@@ -1577,6 +1597,7 @@ mod tests {
         use std::sync::Arc;
 
         let project_provider = MockProjectProvider::single_package("my-crate", "1.0.0");
+        let loaded = project_provider.loaded_project();
         let changeset_path = PathBuf::from(".changeset/changesets/fix.md");
         let changeset = make_changeset("my-crate", BumpType::Patch, "Fix bug");
         let changeset_reader =
@@ -1600,7 +1621,7 @@ mod tests {
             .expect("all fields have defaults");
 
         let result = operation
-            .execute(Path::new("/any"), &input)
+            .execute(&loaded, &input)
             .expect("execute should succeed");
 
         assert!(matches!(result, ReleaseOutcome::Executed(_)));
@@ -1619,6 +1640,7 @@ mod tests {
     #[test]
     fn prerelease_increment_requires_changesets_or_force() {
         let project_provider = MockProjectProvider::single_package("my-crate", "1.0.0");
+        let loaded = project_provider.loaded_project();
         let changeset_reader = MockChangesetReader::new();
         let manifest_writer = MockManifestWriter::new();
 
@@ -1631,7 +1653,7 @@ mod tests {
             .build()
             .expect("all fields have defaults");
 
-        let result = operation.execute(Path::new("/any"), &input);
+        let result = operation.execute(&loaded, &input);
 
         assert!(
             matches!(result, Err(OperationError::NoChangesetsWithoutForce)),
@@ -1642,6 +1664,7 @@ mod tests {
     #[test]
     fn prerelease_with_force_returns_no_changesets() {
         let project_provider = MockProjectProvider::single_package("my-crate", "1.0.0");
+        let loaded = project_provider.loaded_project();
         let changeset_reader = MockChangesetReader::new();
         let manifest_writer = MockManifestWriter::new();
 
@@ -1656,7 +1679,7 @@ mod tests {
             .expect("all fields have defaults");
 
         let result = operation
-            .execute(Path::new("/any"), &input)
+            .execute(&loaded, &input)
             .expect("execute should succeed with force flag");
 
         assert!(
@@ -1670,6 +1693,7 @@ mod tests {
         use std::sync::Arc;
 
         let project_provider = MockProjectProvider::single_package("my-crate", "1.0.1-alpha.1");
+        let loaded = project_provider.loaded_project();
         let consumed_path = PathBuf::from(".changeset/changesets/consumed.md");
         let changeset = make_changeset("my-crate", BumpType::Patch, "Fix bug");
         let changeset_reader = Arc::new(MockChangesetReader::new().with_consumed_changeset(
@@ -1695,7 +1719,7 @@ mod tests {
             .expect("all fields have defaults");
 
         let result = operation
-            .execute(Path::new("/any"), &input)
+            .execute(&loaded, &input)
             .expect("graduation should succeed");
 
         assert!(matches!(result, ReleaseOutcome::Executed(_)));
@@ -1712,6 +1736,7 @@ mod tests {
         use std::sync::Arc;
 
         let project_provider = MockProjectProvider::single_package("my-crate", "1.0.1-alpha.1");
+        let loaded = project_provider.loaded_project();
         let consumed_path1 = PathBuf::from(".changeset/changesets/fix1.md");
         let consumed_path2 = PathBuf::from(".changeset/changesets/fix2.md");
         let changeset1 = make_changeset("my-crate", BumpType::Patch, "Fix bug one");
@@ -1741,7 +1766,7 @@ mod tests {
             .expect("all fields have defaults");
 
         let result = operation
-            .execute(Path::new("/any"), &input)
+            .execute(&loaded, &input)
             .expect("graduation should succeed");
 
         assert!(matches!(result, ReleaseOutcome::Executed(_)));
@@ -1762,6 +1787,7 @@ mod tests {
         use std::sync::Arc;
 
         let project_provider = MockProjectProvider::single_package("my-crate", "1.0.0");
+        let loaded = project_provider.loaded_project();
         let unconsumed_path = PathBuf::from(".changeset/changesets/unconsumed.md");
         let consumed_path = PathBuf::from(".changeset/changesets/consumed.md");
         let unconsumed_changeset = make_changeset("my-crate", BumpType::Minor, "Add feature");
@@ -1794,7 +1820,7 @@ mod tests {
             .expect("all fields have defaults");
 
         let result = operation
-            .execute(Path::new("/any"), &input)
+            .execute(&loaded, &input)
             .expect("release should succeed");
 
         let ReleaseOutcome::Executed(output) = result else {
@@ -1824,6 +1850,7 @@ mod tests {
         use std::sync::Arc;
 
         let project_provider = MockProjectProvider::single_package("my-crate", "1.0.1-alpha.2");
+        let loaded = project_provider.loaded_project();
         let changeset_path = PathBuf::from(".changeset/changesets/feature.md");
         let changeset = make_changeset("my-crate", BumpType::Patch, "Another fix");
         let changeset_reader =
@@ -1847,7 +1874,7 @@ mod tests {
             .expect("all fields have defaults");
 
         let result = operation
-            .execute(Path::new("/any"), &input)
+            .execute(&loaded, &input)
             .expect("prerelease with different tag should succeed");
 
         let ReleaseOutcome::Executed(output) = result else {
@@ -1867,6 +1894,7 @@ mod tests {
         use std::sync::Arc;
 
         let project_provider = MockProjectProvider::single_package("my-crate", "0.5.0");
+        let loaded = project_provider.loaded_project();
         let changeset_path = PathBuf::from(".changeset/changesets/feature.md");
         let changeset = make_changeset("my-crate", BumpType::Minor, "Add feature");
         let changeset_reader =
@@ -1890,7 +1918,7 @@ mod tests {
             .expect("all fields have defaults");
 
         let ReleaseOutcome::Executed(output) = operation
-            .execute(Path::new("/any"), &input)
+            .execute(&loaded, &input)
             .expect("zero graduation should succeed")
         else {
             panic!("expected Executed outcome");
@@ -1925,6 +1953,7 @@ mod tests {
         use std::sync::Arc;
 
         let project_provider = MockProjectProvider::single_package("my-crate", "1.0.1-alpha.1");
+        let loaded = project_provider.loaded_project();
         let consumed_path = PathBuf::from(".changeset/changesets/consumed.md");
         let changeset = make_changeset("my-crate", BumpType::Patch, "Fix bug");
         let changeset_reader = Arc::new(MockChangesetReader::new().with_consumed_changeset(
@@ -1950,7 +1979,7 @@ mod tests {
             .expect("all fields have defaults");
 
         let ReleaseOutcome::Executed(output) = operation
-            .execute(Path::new("/any"), &input)
+            .execute(&loaded, &input)
             .expect("prerelease graduation should succeed")
         else {
             panic!("expected Executed outcome");
@@ -1981,6 +2010,7 @@ mod tests {
         use std::sync::Arc;
 
         let project_provider = MockProjectProvider::single_package("my-crate", "1.0.0");
+        let loaded = project_provider.loaded_project();
         let changeset = make_changeset("my-crate", BumpType::Patch, "Fix bug");
         let changeset_reader = MockChangesetReader::new()
             .with_changeset(PathBuf::from(".changeset/changesets/fix.md"), changeset);
@@ -2007,7 +2037,7 @@ mod tests {
             .expect("all fields have defaults");
 
         let ReleaseOutcome::Executed(output) = operation
-            .execute(Path::new("/any"), &input)
+            .execute(&loaded, &input)
             .expect("release should succeed")
         else {
             panic!("expected Executed outcome");
@@ -2027,6 +2057,7 @@ mod tests {
         use std::sync::Arc;
 
         let project_provider = MockProjectProvider::single_package("my-crate", "1.0.0");
+        let loaded = project_provider.loaded_project();
         let changeset = make_changeset("my-crate", BumpType::Patch, "Fix bug");
         let changeset_reader = MockChangesetReader::new()
             .with_changeset(PathBuf::from(".changeset/changesets/fix.md"), changeset);
@@ -2054,7 +2085,7 @@ mod tests {
             .expect("all fields have defaults");
 
         let ReleaseOutcome::Executed(output) = operation
-            .execute(Path::new("/any"), &input)
+            .execute(&loaded, &input)
             .expect("release should succeed")
         else {
             panic!("expected Executed outcome");
@@ -2074,6 +2105,7 @@ mod tests {
         use std::sync::Arc;
 
         let project_provider = MockProjectProvider::single_package("my-crate", "0.5.0");
+        let loaded = project_provider.loaded_project();
         let changeset = make_changeset("my-crate", BumpType::Minor, "Add feature");
         let changeset_reader = MockChangesetReader::new()
             .with_changeset(PathBuf::from(".changeset/changesets/feature.md"), changeset);
@@ -2100,7 +2132,7 @@ mod tests {
             .expect("all fields have defaults");
 
         let ReleaseOutcome::Executed(output) = operation
-            .execute(Path::new("/any"), &input)
+            .execute(&loaded, &input)
             .expect("release should succeed")
         else {
             panic!("expected Executed outcome");
@@ -2123,6 +2155,7 @@ mod tests {
     #[test]
     fn graduate_all_flag_graduates_zero_versions() {
         let project_provider = MockProjectProvider::single_package("my-crate", "0.5.0");
+        let loaded = project_provider.loaded_project();
         let changeset = make_changeset("my-crate", BumpType::Patch, "Fix bug");
         let changeset_reader = MockChangesetReader::new()
             .with_changeset(PathBuf::from(".changeset/changesets/fix.md"), changeset);
@@ -2138,7 +2171,7 @@ mod tests {
             .expect("all fields have defaults");
 
         let ReleaseOutcome::Executed(output) = operation
-            .execute(Path::new("/any"), &input)
+            .execute(&loaded, &input)
             .expect("release should succeed")
         else {
             panic!("expected Executed outcome");
@@ -2158,6 +2191,7 @@ mod tests {
         use std::sync::Arc;
 
         let project_provider = MockProjectProvider::single_package("my-crate", "1.0.0");
+        let loaded = project_provider.loaded_project();
         let changeset_path = PathBuf::from(".changeset/changesets/fix.md");
         let changeset = make_changeset("my-crate", BumpType::Patch, "Fix bug");
         let changeset_reader =
@@ -2185,7 +2219,7 @@ mod tests {
             .expect("all fields have defaults");
 
         let ReleaseOutcome::Executed(output) = operation
-            .execute(Path::new("/any"), &input)
+            .execute(&loaded, &input)
             .expect("release should succeed")
         else {
             panic!("expected Executed outcome");
@@ -2212,6 +2246,7 @@ mod tests {
         use std::sync::Arc;
 
         let project_provider = MockProjectProvider::single_package("my-crate", "1.0.0-alpha.1");
+        let loaded = project_provider.loaded_project();
         let consumed_path = PathBuf::from(".changeset/changesets/fix.md");
         let changeset = make_changeset("my-crate", BumpType::Patch, "Fix bug");
         let changeset_reader = Arc::new(MockChangesetReader::new().with_consumed_changeset(
@@ -2239,7 +2274,7 @@ mod tests {
             .expect("all fields have defaults");
 
         let ReleaseOutcome::Executed(output) = operation
-            .execute(Path::new("/any"), &input)
+            .execute(&loaded, &input)
             .expect("graduation should succeed")
         else {
             panic!("expected Executed outcome");
@@ -2270,6 +2305,7 @@ mod tests {
     #[test]
     fn saga_rollback_restores_manifest_versions_on_commit_failure() {
         let project_provider = MockProjectProvider::single_package("my-crate", "1.0.0");
+        let loaded = project_provider.loaded_project();
         let changeset = make_changeset("my-crate", BumpType::Patch, "Fix a bug");
         let changeset_reader = MockChangesetReader::new()
             .with_changeset(PathBuf::from(".changeset/changesets/fix.md"), changeset);
@@ -2291,7 +2327,7 @@ mod tests {
             .build()
             .expect("all fields have defaults");
 
-        let result = operation.execute(Path::new("/any"), &input);
+        let result = operation.execute(&loaded, &input);
 
         assert!(result.is_err(), "release should fail due to commit failure");
 
@@ -2316,6 +2352,7 @@ mod tests {
 
         let project_provider =
             MockProjectProvider::workspace(vec![("crate-a", "1.0.0"), ("crate-b", "2.0.0")]);
+        let loaded = project_provider.loaded_project();
         let changeset_a = make_changeset("crate-a", BumpType::Patch, "Fix in crate-a");
         let changeset_b = make_changeset("crate-b", BumpType::Minor, "Feature in crate-b");
         let changeset_reader = Arc::new(
@@ -2342,7 +2379,7 @@ mod tests {
             .build()
             .expect("all fields have defaults");
 
-        let result = operation.execute(Path::new("/any"), &input);
+        let result = operation.execute(&loaded, &input);
         assert!(result.is_ok(), "release should succeed");
 
         let tags = git_provider.tags_created();
@@ -2352,6 +2389,7 @@ mod tests {
     #[test]
     fn saga_rollback_resets_commit_when_tag_creation_fails() {
         let project_provider = MockProjectProvider::single_package("my-crate", "1.0.0");
+        let loaded = project_provider.loaded_project();
         let changeset = make_changeset("my-crate", BumpType::Patch, "Fix a bug");
         let changeset_reader = MockChangesetReader::new()
             .with_changeset(PathBuf::from(".changeset/changesets/fix.md"), changeset);
@@ -2372,7 +2410,7 @@ mod tests {
             .build()
             .expect("all fields have defaults");
 
-        let result = operation.execute(Path::new("/any"), &input);
+        let result = operation.execute(&loaded, &input);
 
         assert!(
             result.is_err(),
@@ -2408,6 +2446,7 @@ mod tests {
             ("app", "1.0.0"),
         ])
         .with_dependency_edges(vec![("lib", "core"), ("app", "lib")]);
+        let loaded = project_provider.loaded_project();
 
         let changeset = make_changeset("core", BumpType::Minor, "Add feature to core");
         let changeset_reader = MockChangesetReader::new()
@@ -2417,7 +2456,7 @@ mod tests {
         let operation = make_operation(project_provider, changeset_reader, manifest_writer);
 
         let result = operation
-            .execute(Path::new("/any"), &default_input())
+            .execute(&loaded, &default_input())
             .expect("execute failed");
 
         let ReleaseOutcome::DryRun(output) = result else {
@@ -2456,6 +2495,7 @@ mod tests {
         let project_provider =
             MockProjectProvider::workspace(vec![("core", "1.0.0"), ("lib", "1.0.0")])
                 .with_dependency_edges(vec![("lib", "core")]);
+        let loaded = project_provider.loaded_project();
 
         let changeset1 = make_changeset("core", BumpType::Minor, "Add feature to core");
         let changeset2 = make_changeset("lib", BumpType::Patch, "Fix lib");
@@ -2471,7 +2511,7 @@ mod tests {
         let operation = make_operation(project_provider, changeset_reader, manifest_writer);
 
         let result = operation
-            .execute(Path::new("/any"), &default_input())
+            .execute(&loaded, &default_input())
             .expect("execute failed");
 
         let ReleaseOutcome::DryRun(output) = result else {
@@ -2502,6 +2542,7 @@ mod tests {
     #[test]
     fn no_auto_bump_for_single_package_projects() {
         let project_provider = MockProjectProvider::single_package("my-crate", "1.0.0");
+        let loaded = project_provider.loaded_project();
 
         let changeset = make_changeset("my-crate", BumpType::Minor, "Add feature");
         let changeset_reader = MockChangesetReader::new()
@@ -2511,7 +2552,7 @@ mod tests {
         let operation = make_operation(project_provider, changeset_reader, manifest_writer);
 
         let result = operation
-            .execute(Path::new("/any"), &default_input())
+            .execute(&loaded, &default_input())
             .expect("execute failed");
 
         let ReleaseOutcome::DryRun(output) = result else {
@@ -2529,6 +2570,7 @@ mod tests {
             ("crate-b", "2.0.0"),
             ("crate-c", "3.0.0"),
         ]);
+        let loaded = project_provider.loaded_project();
 
         let changeset = make_changeset("crate-a", BumpType::Patch, "Fix crate-a");
         let changeset_reader = MockChangesetReader::new()
@@ -2538,7 +2580,7 @@ mod tests {
         let operation = make_operation(project_provider, changeset_reader, manifest_writer);
 
         let result = operation
-            .execute(Path::new("/any"), &default_input())
+            .execute(&loaded, &default_input())
             .expect("execute failed");
 
         let ReleaseOutcome::DryRun(output) = result else {
@@ -2562,6 +2604,7 @@ mod tests {
             .with_none_bump_behavior(NoneBumpBehavior::PromoteToPatch);
         let project_provider =
             MockProjectProvider::single_package("my-crate", "1.0.0").with_root_config(root_config);
+        let loaded = project_provider.loaded_project();
         let changeset = make_changeset("my-crate", BumpType::None, "Internal refactor");
         let changeset_reader = MockChangesetReader::new().with_changeset(
             PathBuf::from(".changeset/changesets/refactor.md"),
@@ -2572,7 +2615,7 @@ mod tests {
         let operation = make_operation(project_provider, changeset_reader, manifest_writer);
 
         let result = operation
-            .execute(Path::new("/any"), &default_input())
+            .execute(&loaded, &default_input())
             .expect("execute failed");
 
         let ReleaseOutcome::DryRun(output) = result else {
@@ -2595,6 +2638,7 @@ mod tests {
             RootChangesetConfig::default().with_none_bump_behavior(NoneBumpBehavior::Disallow);
         let project_provider =
             MockProjectProvider::single_package("my-crate", "1.0.0").with_root_config(root_config);
+        let loaded = project_provider.loaded_project();
         let changeset = make_changeset("my-crate", BumpType::None, "Internal refactor");
         let changeset_reader = MockChangesetReader::new().with_changeset(
             PathBuf::from(".changeset/changesets/refactor.md"),
@@ -2604,7 +2648,7 @@ mod tests {
 
         let operation = make_operation(project_provider, changeset_reader, manifest_writer);
 
-        let result = operation.execute(Path::new("/any"), &default_input());
+        let result = operation.execute(&loaded, &default_input());
 
         assert!(matches!(
             result,
@@ -2621,6 +2665,7 @@ mod tests {
             RootChangesetConfig::default().with_none_bump_behavior(NoneBumpBehavior::Allow);
         let project_provider =
             MockProjectProvider::single_package("my-crate", "1.0.0").with_root_config(root_config);
+        let loaded = project_provider.loaded_project();
         let changeset = make_changeset("my-crate", BumpType::None, "Internal refactor");
         let changeset_reader = MockChangesetReader::new().with_changeset(
             PathBuf::from(".changeset/changesets/refactor.md"),
@@ -2631,7 +2676,7 @@ mod tests {
         let operation = make_operation(project_provider, changeset_reader, manifest_writer);
 
         let result = operation
-            .execute(Path::new("/any"), &default_input())
+            .execute(&loaded, &default_input())
             .expect("execute failed");
 
         let ReleaseOutcome::DryRun(output) = result else {
@@ -2654,6 +2699,7 @@ mod tests {
         let project_provider =
             MockProjectProvider::workspace(vec![("crate-a", "1.0.0"), ("crate-b", "2.0.0")])
                 .with_root_config(root_config);
+        let loaded = project_provider.loaded_project();
 
         let changeset = changeset_core::Changeset::new(
             "mixed change".to_string(),
@@ -2670,7 +2716,7 @@ mod tests {
         let operation = make_operation(project_provider, changeset_reader, manifest_writer);
 
         let result = operation
-            .execute(Path::new("/any"), &default_input())
+            .execute(&loaded, &default_input())
             .expect("execute failed");
 
         let ReleaseOutcome::DryRun(output) = result else {
@@ -2698,6 +2744,7 @@ mod tests {
     fn single_package_never_calls_discover_additional_packages() {
         let project_provider = MockProjectProvider::single_package("my-crate", "1.0.0")
             .with_fail_on_discover_additional();
+        let loaded = project_provider.loaded_project();
 
         let changeset = make_changeset("my-crate", BumpType::Patch, "Fix bug");
         let changeset_reader = MockChangesetReader::new()
@@ -2714,7 +2761,7 @@ mod tests {
 
         let input = default_input();
         let result = operation
-            .execute(Path::new("/any"), &input)
+            .execute(&loaded, &input)
             .expect("single-package should succeed without calling discover_additional_packages");
 
         assert!(matches!(result, ReleaseOutcome::DryRun(_)));

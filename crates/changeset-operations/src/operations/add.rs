@@ -1,19 +1,18 @@
-use std::borrow::Cow;
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use changeset_core::{
     BumpType, ChangeCategory, Changeset, NoneBumpBehavior, PackageInfo, PackageRelease,
 };
 use indexmap::IndexSet;
 
-use crate::Result;
 use crate::error::OperationError;
 use crate::traits::{
-    AdditionalPackageDiscoverer, BumpSelection, CategorySelection, ChangesetConfigLoader,
-    ChangesetDirectoryProvider, ChangesetWriter, DependencyGraphProvider, DescriptionInput,
-    InteractionProvider, PackageSelection, ProjectDiscoverer,
+    AdditionalPackageDiscoverer, BumpSelection, CategorySelection, ChangesetDirectoryProvider,
+    ChangesetWriter, DependencyGraphProvider, DescriptionInput, InteractionProvider,
+    PackageSelection,
 };
+use crate::{LoadedProject, Result};
 
 pub struct AddInput {
     pub packages: Vec<String>,
@@ -56,11 +55,7 @@ pub struct AddOperation<P, W, I> {
 
 impl<P, W, I> AddOperation<P, W, I>
 where
-    P: ProjectDiscoverer
-        + ChangesetConfigLoader
-        + AdditionalPackageDiscoverer
-        + DependencyGraphProvider
-        + ChangesetDirectoryProvider,
+    P: AdditionalPackageDiscoverer + DependencyGraphProvider + ChangesetDirectoryProvider,
     W: ChangesetWriter,
     I: InteractionProvider,
 {
@@ -74,36 +69,21 @@ where
 
     /// # Errors
     ///
-    /// Returns an error if the project cannot be discovered, has no packages, or
-    /// if the changeset cannot be written.
-    pub fn execute(&self, start_path: &Path, input: &AddInput) -> Result<AddResult> {
-        let project = self.project_provider.discover_project(start_path)?;
-        let (root_config, _) = self.project_provider.load_configs(&project)?;
-        let additional = super::discover_additional_packages_if_workspace(
-            &self.project_provider,
-            &project,
-            &root_config,
-        )?;
-
-        let all_packages: Cow<'_, [PackageInfo]> = if additional.is_empty() {
-            Cow::Borrowed(project.packages())
-        } else {
-            Cow::Owned(
-                project
-                    .packages()
-                    .iter()
-                    .cloned()
-                    .chain(additional)
-                    .collect(),
-            )
-        };
+    /// Returns an error if the project has no packages, additional packages or
+    /// the dependency graph cannot be resolved, or the changeset cannot be written.
+    pub fn execute(&self, loaded: &LoadedProject, input: &AddInput) -> Result<AddResult> {
+        let project = loaded.project();
+        let root_config = loaded.root_config();
+        let additional =
+            super::discover_additional_packages_if_workspace(&self.project_provider, loaded)?;
+        let all_packages = super::chain_packages(project.packages(), additional);
 
         if all_packages.is_empty() {
             return Err(OperationError::EmptyProject(project.root().to_path_buf()));
         }
 
         let graph = if !input.exclude_dependents && project.packages().len() > 1 {
-            Some(self.project_provider.build_dependency_graph(&project)?)
+            Some(self.project_provider.build_dependency_graph(project)?)
         } else {
             None
         };
@@ -169,7 +149,7 @@ where
 
         let changeset_dir = self
             .project_provider
-            .ensure_changeset_dir(&project, &root_config)?;
+            .ensure_changeset_dir(project, root_config)?;
 
         let file_path = self
             .changeset_writer
@@ -381,6 +361,7 @@ mod tests {
     #[test]
     fn creates_changeset_for_single_package_project() {
         let project_provider = MockProjectProvider::single_package("my-crate", "1.0.0");
+        let loaded = project_provider.loaded_project();
         let writer = MockChangesetWriter::new().with_filename("test-changeset.md");
         let interaction = MockInteractionProvider::all_cancelled();
 
@@ -394,7 +375,7 @@ mod tests {
         };
 
         let result = operation
-            .execute(Path::new("/any"), &input)
+            .execute(&loaded, &input)
             .expect("AddOperation failed with valid single-package input");
 
         match result {
@@ -417,6 +398,7 @@ mod tests {
     fn creates_changeset_with_multiple_packages() {
         let project_provider =
             MockProjectProvider::workspace(vec![("crate-a", "1.0.0"), ("crate-b", "2.0.0")]);
+        let loaded = project_provider.loaded_project();
         let writer = MockChangesetWriter::new();
         let interaction = MockInteractionProvider::all_cancelled();
 
@@ -433,7 +415,7 @@ mod tests {
         };
 
         let result = operation
-            .execute(Path::new("/any"), &input)
+            .execute(&loaded, &input)
             .expect("AddOperation failed with valid multi-package input");
 
         match result {
@@ -454,13 +436,14 @@ mod tests {
     #[test]
     fn returns_cancelled_when_package_selection_cancelled() {
         let project_provider = MockProjectProvider::workspace(vec![("a", "1.0.0"), ("b", "1.0.0")]);
+        let loaded = project_provider.loaded_project();
         let writer = MockChangesetWriter::new();
         let interaction = MockInteractionProvider::all_cancelled();
 
         let operation = AddOperation::new(project_provider, writer, interaction);
 
         let result = operation
-            .execute(Path::new("/any"), &AddInput::default())
+            .execute(&loaded, &AddInput::default())
             .expect("AddOperation should not fail when interaction is cancelled");
 
         assert!(matches!(result, AddResult::Cancelled));
@@ -470,6 +453,7 @@ mod tests {
     fn returns_cancelled_when_bump_selection_cancelled() {
         let packages = vec![make_package("my-crate", "1.0.0")];
         let project_provider = MockProjectProvider::workspace(vec![("my-crate", "1.0.0")]);
+        let loaded = project_provider.loaded_project();
         let writer = MockChangesetWriter::new();
         let interaction = MockInteractionProvider {
             package_selection: crate::traits::PackageSelection::Selected(packages),
@@ -481,7 +465,7 @@ mod tests {
         let operation = AddOperation::new(project_provider, writer, interaction);
 
         let result = operation
-            .execute(Path::new("/any"), &AddInput::default())
+            .execute(&loaded, &AddInput::default())
             .expect("AddOperation should not fail when bump selection is cancelled");
 
         assert!(matches!(result, AddResult::Cancelled));
@@ -490,6 +474,7 @@ mod tests {
     #[test]
     fn returns_error_for_unknown_package() {
         let project_provider = MockProjectProvider::single_package("real-crate", "1.0.0");
+        let loaded = project_provider.loaded_project();
         let writer = MockChangesetWriter::new();
         let interaction = MockInteractionProvider::all_cancelled();
 
@@ -502,7 +487,7 @@ mod tests {
             ..Default::default()
         };
 
-        let result = operation.execute(Path::new("/any"), &input);
+        let result = operation.execute(&loaded, &input);
 
         assert!(result.is_err());
         let err = result.expect_err("AddOperation should fail for unknown package");
@@ -512,6 +497,7 @@ mod tests {
     #[test]
     fn returns_error_for_empty_description() {
         let project_provider = MockProjectProvider::single_package("my-crate", "1.0.0");
+        let loaded = project_provider.loaded_project();
         let writer = MockChangesetWriter::new();
         let interaction = MockInteractionProvider::all_cancelled();
 
@@ -524,7 +510,7 @@ mod tests {
             ..Default::default()
         };
 
-        let result = operation.execute(Path::new("/any"), &input);
+        let result = operation.execute(&loaded, &input);
 
         assert!(result.is_err());
         let err = result.expect_err("AddOperation should fail for empty description");
@@ -539,6 +525,7 @@ mod tests {
         ];
         let project_provider =
             MockProjectProvider::workspace(vec![("crate-a", "1.0.0"), ("crate-b", "2.0.0")]);
+        let loaded = project_provider.loaded_project();
         let writer = MockChangesetWriter::new();
         let interaction =
             MockInteractionProvider::with_selections(packages, BumpType::Minor, "Interactive desc")
@@ -547,7 +534,7 @@ mod tests {
         let operation = AddOperation::new(project_provider, writer, interaction);
 
         let result = operation
-            .execute(Path::new("/any"), &AddInput::default())
+            .execute(&loaded, &AddInput::default())
             .expect("AddOperation failed with interactive workspace selection");
 
         match result {
@@ -562,6 +549,7 @@ mod tests {
     #[test]
     fn auto_selects_single_package_without_interaction() {
         let project_provider = MockProjectProvider::single_package("solo-crate", "1.0.0");
+        let loaded = project_provider.loaded_project();
         let writer = MockChangesetWriter::new();
         let interaction = MockInteractionProvider::with_selections(
             vec![make_package("solo-crate", "1.0.0")],
@@ -578,7 +566,7 @@ mod tests {
         };
 
         let result = operation
-            .execute(Path::new("/any"), &input)
+            .execute(&loaded, &input)
             .expect("AddOperation failed for single-package auto-selection");
 
         match result {
@@ -594,6 +582,7 @@ mod tests {
     #[test]
     fn respects_explicit_category() {
         let project_provider = MockProjectProvider::single_package("my-crate", "1.0.0");
+        let loaded = project_provider.loaded_project();
         let writer = MockChangesetWriter::new();
         let interaction = MockInteractionProvider::all_cancelled();
 
@@ -608,7 +597,7 @@ mod tests {
         };
 
         let result = operation
-            .execute(Path::new("/any"), &input)
+            .execute(&loaded, &input)
             .expect("AddOperation failed with explicit category");
 
         match result {
@@ -622,6 +611,7 @@ mod tests {
     #[test]
     fn creates_changeset_file_in_project() {
         let project_provider = MockProjectProvider::single_package("my-crate", "1.0.0");
+        let loaded = project_provider.loaded_project();
         let writer = MockChangesetWriter::new().with_filename("my-changeset.md");
         let interaction = MockInteractionProvider::all_cancelled();
 
@@ -635,7 +625,7 @@ mod tests {
         };
 
         let result = operation
-            .execute(Path::new("/any"), &input)
+            .execute(&loaded, &input)
             .expect("AddOperation failed to create changeset file");
 
         match result {
@@ -649,6 +639,7 @@ mod tests {
     #[test]
     fn none_bump_without_description_returns_empty_description_error() {
         let project_provider = MockProjectProvider::single_package("my-crate", "1.0.0");
+        let loaded = project_provider.loaded_project();
         let writer = MockChangesetWriter::new();
         let interaction = MockInteractionProvider::all_cancelled();
 
@@ -661,7 +652,7 @@ mod tests {
             ..Default::default()
         };
 
-        let result = operation.execute(Path::new("/any"), &input);
+        let result = operation.execute(&loaded, &input);
 
         assert!(result.is_err());
         let err = result.expect_err("AddOperation should fail for none bump without description");
@@ -671,6 +662,7 @@ mod tests {
     #[test]
     fn none_bump_with_explicit_description_creates_changeset() {
         let project_provider = MockProjectProvider::single_package("my-crate", "1.0.0");
+        let loaded = project_provider.loaded_project();
         let writer = MockChangesetWriter::new();
         let interaction = MockInteractionProvider::all_cancelled();
 
@@ -684,7 +676,7 @@ mod tests {
         };
 
         let result = operation
-            .execute(Path::new("/any"), &input)
+            .execute(&loaded, &input)
             .expect("AddOperation should succeed for none bump with description");
 
         match result {
@@ -699,6 +691,7 @@ mod tests {
     #[test]
     fn none_bump_interactive_description_creates_changeset() {
         let project_provider = MockProjectProvider::single_package("my-crate", "1.0.0");
+        let loaded = project_provider.loaded_project();
         let writer = MockChangesetWriter::new();
         let interaction = MockInteractionProvider {
             package_selection: crate::traits::PackageSelection::Cancelled,
@@ -717,7 +710,7 @@ mod tests {
         };
 
         let result = operation
-            .execute(Path::new("/any"), &input)
+            .execute(&loaded, &input)
             .expect("AddOperation should succeed with interactive description for none bump");
 
         match result {
@@ -734,6 +727,7 @@ mod tests {
     fn mixed_none_and_patch_bumps_creates_changeset() {
         let project_provider =
             MockProjectProvider::workspace(vec![("crate-a", "1.0.0"), ("crate-b", "2.0.0")]);
+        let loaded = project_provider.loaded_project();
         let writer = MockChangesetWriter::new();
         let interaction = MockInteractionProvider::all_cancelled();
 
@@ -750,7 +744,7 @@ mod tests {
         };
 
         let result = operation
-            .execute(Path::new("/any"), &input)
+            .execute(&loaded, &input)
             .expect("AddOperation should succeed for mixed none/patch bumps with description");
 
         match result {
@@ -782,6 +776,7 @@ mod tests {
         let project_provider =
             MockProjectProvider::workspace(vec![("core", "1.0.0"), ("app", "1.0.0")])
                 .with_dependency_edges(vec![("app", "core")]);
+        let loaded = project_provider.loaded_project();
         let writer = MockChangesetWriter::new();
         let interaction = MockInteractionProvider::all_cancelled();
 
@@ -796,7 +791,7 @@ mod tests {
         };
 
         let result = operation
-            .execute(Path::new("/any"), &input)
+            .execute(&loaded, &input)
             .expect("AddOperation should succeed with exclude_dependents");
 
         match result {
@@ -818,6 +813,7 @@ mod tests {
             ("app", "1.0.0"),
         ])
         .with_dependency_edges(vec![("lib", "core"), ("app", "lib")]);
+        let loaded = project_provider.loaded_project();
         let writer = MockChangesetWriter::new();
         let interaction = MockInteractionProvider::all_cancelled();
 
@@ -831,7 +827,7 @@ mod tests {
         };
 
         let result = operation
-            .execute(Path::new("/any"), &input)
+            .execute(&loaded, &input)
             .expect("AddOperation should succeed and report uncovered dependents");
 
         match result {
@@ -856,6 +852,7 @@ mod tests {
         let helm_chart = make_additional_package("helm-chart");
         let project_provider = MockProjectProvider::workspace(vec![("core", "1.0.0")])
             .with_additional_packages(vec![helm_chart]);
+        let loaded = project_provider.loaded_project();
         let writer = MockChangesetWriter::new();
         let interaction = MockInteractionProvider::all_cancelled();
 
@@ -869,7 +866,7 @@ mod tests {
         };
 
         let result = operation
-            .execute(Path::new("/any"), &input)
+            .execute(&loaded, &input)
             .expect("AddOperation should succeed for additional package");
 
         match result {
@@ -887,6 +884,7 @@ mod tests {
         let helm_chart = make_additional_package("helm-chart");
         let project_provider =
             MockProjectProvider::workspace(vec![]).with_additional_packages(vec![helm_chart]);
+        let loaded = project_provider.loaded_project();
         let writer = MockChangesetWriter::new();
         let interaction = MockInteractionProvider::all_cancelled();
 
@@ -899,7 +897,7 @@ mod tests {
         };
 
         let result = operation
-            .execute(Path::new("/any"), &input)
+            .execute(&loaded, &input)
             .expect("AddOperation should succeed for single additional package project");
 
         match result {
@@ -918,6 +916,7 @@ mod tests {
             MockProjectProvider::workspace(vec![("core", "1.0.0"), ("app", "1.0.0")])
                 .with_dependency_edges(vec![("app", "core")])
                 .with_additional_packages(vec![helm_chart]);
+        let loaded = project_provider.loaded_project();
         let writer = MockChangesetWriter::new();
         let interaction = MockInteractionProvider::all_cancelled();
 
@@ -931,7 +930,7 @@ mod tests {
         };
 
         let result = operation
-            .execute(Path::new("/any"), &input)
+            .execute(&loaded, &input)
             .expect("AddOperation should succeed");
 
         match result {
@@ -957,6 +956,7 @@ mod tests {
         let helm_chart = make_additional_package("helm-chart");
         let project_provider = MockProjectProvider::workspace(vec![("core", "1.0.0")])
             .with_additional_packages(vec![helm_chart]);
+        let loaded = project_provider.loaded_project();
         let writer = MockChangesetWriter::new();
         let interaction = MockInteractionProvider::all_cancelled();
 
@@ -973,7 +973,7 @@ mod tests {
         };
 
         let result = operation
-            .execute(Path::new("/any"), &input)
+            .execute(&loaded, &input)
             .expect("AddOperation should succeed for mixed Rust and additional packages");
 
         match result {
@@ -996,6 +996,7 @@ mod tests {
         let helm_chart = make_additional_package("helm-chart");
         let project_provider = MockProjectProvider::workspace(vec![("core", "1.0.0")])
             .with_additional_packages(vec![helm_chart]);
+        let loaded = project_provider.loaded_project();
         let writer = MockChangesetWriter::new();
         let interaction = MockInteractionProvider::all_cancelled();
 
@@ -1008,7 +1009,7 @@ mod tests {
             ..Default::default()
         };
 
-        let result = operation.execute(Path::new("/any"), &input);
+        let result = operation.execute(&loaded, &input);
 
         assert!(result.is_err());
         assert!(matches!(
@@ -1020,6 +1021,7 @@ mod tests {
     #[test]
     fn single_package_workspace_skips_dependency_computation() {
         let project_provider = MockProjectProvider::single_package("solo", "1.0.0");
+        let loaded = project_provider.loaded_project();
         let writer = MockChangesetWriter::new();
         let interaction = MockInteractionProvider::all_cancelled();
 
@@ -1033,7 +1035,7 @@ mod tests {
         };
 
         let result = operation
-            .execute(Path::new("/any"), &input)
+            .execute(&loaded, &input)
             .expect("AddOperation should succeed for single-package project");
 
         match result {
@@ -1053,6 +1055,7 @@ mod tests {
             .with_none_bump_behavior(NoneBumpBehavior::Disallow);
         let project_provider =
             MockProjectProvider::single_package("my-crate", "1.0.0").with_root_config(root_config);
+        let loaded = project_provider.loaded_project();
         let writer = MockChangesetWriter::new();
         let interaction = MockInteractionProvider::all_cancelled();
 
@@ -1065,7 +1068,7 @@ mod tests {
             ..Default::default()
         };
 
-        let result = operation.execute(Path::new("/any"), &input);
+        let result = operation.execute(&loaded, &input);
 
         assert!(result.is_err());
         let err = result.expect_err("should reject none bump when disallowed");
@@ -1083,6 +1086,7 @@ mod tests {
         let project_provider =
             MockProjectProvider::workspace(vec![("crate-a", "1.0.0"), ("crate-b", "2.0.0")])
                 .with_root_config(root_config);
+        let loaded = project_provider.loaded_project();
         let writer = MockChangesetWriter::new();
         let interaction = MockInteractionProvider::all_cancelled();
 
@@ -1098,7 +1102,7 @@ mod tests {
             ..Default::default()
         };
 
-        let result = operation.execute(Path::new("/any"), &input);
+        let result = operation.execute(&loaded, &input);
 
         assert!(result.is_err());
         let err = result.expect_err("should reject none bump when disallowed");
@@ -1115,6 +1119,7 @@ mod tests {
             .with_none_bump_behavior(NoneBumpBehavior::Allow);
         let project_provider =
             MockProjectProvider::single_package("my-crate", "1.0.0").with_root_config(root_config);
+        let loaded = project_provider.loaded_project();
         let writer = MockChangesetWriter::new();
         let interaction = MockInteractionProvider::all_cancelled();
 
@@ -1128,7 +1133,7 @@ mod tests {
         };
 
         let result = operation
-            .execute(Path::new("/any"), &input)
+            .execute(&loaded, &input)
             .expect("none bump should be allowed when behavior is Allow");
 
         assert!(matches!(result, AddResult::Created { .. }));
@@ -1137,6 +1142,7 @@ mod tests {
     #[test]
     fn none_bump_allowed_when_behavior_is_promote_to_patch() {
         let project_provider = MockProjectProvider::single_package("my-crate", "1.0.0");
+        let loaded = project_provider.loaded_project();
         let writer = MockChangesetWriter::new();
         let interaction = MockInteractionProvider::all_cancelled();
 
@@ -1150,7 +1156,7 @@ mod tests {
         };
 
         let result = operation
-            .execute(Path::new("/any"), &input)
+            .execute(&loaded, &input)
             .expect("none bump should be allowed when behavior is PromoteToPatch (default)");
 
         assert!(matches!(result, AddResult::Created { .. }));
@@ -1166,6 +1172,7 @@ mod tests {
             ("crate-c", "3.0.0"),
         ])
         .with_root_config(root_config);
+        let loaded = project_provider.loaded_project();
         let writer = MockChangesetWriter::new();
         let interaction = MockInteractionProvider::all_cancelled();
 
@@ -1182,7 +1189,7 @@ mod tests {
             ..Default::default()
         };
 
-        let result = operation.execute(Path::new("/any"), &input);
+        let result = operation.execute(&loaded, &input);
 
         assert!(result.is_err());
         let err = result.expect_err("should reject none bumps when disallowed");
@@ -1203,6 +1210,7 @@ mod tests {
             .with_none_bump_behavior(NoneBumpBehavior::Disallow);
         let project_provider =
             MockProjectProvider::single_package("my-crate", "1.0.0").with_root_config(root_config);
+        let loaded = project_provider.loaded_project();
         let writer = MockChangesetWriter::new();
         let interaction = MockInteractionProvider {
             package_selection: PackageSelection::Selected(packages),
@@ -1213,7 +1221,7 @@ mod tests {
 
         let operation = AddOperation::new(project_provider, writer, interaction);
 
-        let result = operation.execute(Path::new("/any"), &AddInput::default());
+        let result = operation.execute(&loaded, &AddInput::default());
 
         assert!(result.is_err());
         let err = result.expect_err("should reject none bump from interactive selection");
@@ -1228,6 +1236,7 @@ mod tests {
     fn single_package_never_calls_discover_additional_packages() {
         let project_provider =
             MockProjectProvider::single_package("solo", "1.0.0").with_fail_on_discover_additional();
+        let loaded = project_provider.loaded_project();
         let writer = MockChangesetWriter::new();
         let interaction = MockInteractionProvider::all_cancelled();
 
@@ -1241,7 +1250,7 @@ mod tests {
         };
 
         let result = operation
-            .execute(Path::new("/any"), &input)
+            .execute(&loaded, &input)
             .expect("single-package should succeed without calling discover_additional_packages");
 
         assert!(matches!(result, AddResult::Created { .. }));

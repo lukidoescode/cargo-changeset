@@ -2,7 +2,6 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use changeset_core::PrereleaseSpec;
-use changeset_operations::OperationError;
 use changeset_operations::operations::{
     GitOperationResult, InheritedVersionConversion, PackageReleaseConfig, ReleaseInputBuilder,
     ReleaseOperation, ReleaseOutcome, ReleaseOutput,
@@ -11,7 +10,7 @@ use changeset_operations::providers::{
     FileSystemChangelogWriter, FileSystemChangesetIO, FileSystemManifestWriter,
     FileSystemProjectProvider, FileSystemReleaseStateIO, Git2Provider,
 };
-use changeset_operations::traits::ProjectDiscoverer;
+use changeset_operations::{LoadedProject, OperationError};
 use changeset_version::is_prerelease;
 
 use super::ReleaseArgs;
@@ -32,14 +31,15 @@ struct ParsedGraduateArgs {
 
 pub(super) fn run(args: ReleaseArgs, start_path: &Path, writer: &dyn CliWriter) -> Result<()> {
     let project_provider = FileSystemProjectProvider::new();
-    let project = project_provider.discover_project(start_path)?;
+    let loaded = LoadedProject::load(&project_provider, start_path)?;
+    let project = loaded.project();
     let changeset_io = FileSystemChangesetIO::new(project.root());
     let manifest_writer = FileSystemManifestWriter::new();
     let changelog_writer = FileSystemChangelogWriter::new();
     let git_provider = Git2Provider::new(project.root())?;
     let release_state_io = FileSystemReleaseStateIO::new();
 
-    let parsed_prerelease = parse_prerelease_args(&args.prerelease, &project)?;
+    let parsed_prerelease = parse_prerelease_args(&args.prerelease, project)?;
     let parsed_graduate = parse_graduate_args(&args.graduate);
 
     let mut per_package_config = HashMap::new();
@@ -78,7 +78,7 @@ pub(super) fn run(args: ReleaseArgs, start_path: &Path, writer: &dyn CliWriter) 
         .graduate_all(parsed_graduate.all)
         .build()
         .expect("all fields have defaults");
-    let outcome = operation.execute(start_path, &input)?;
+    let outcome = operation.execute(&loaded, &input)?;
 
     print_outcome(&outcome, writer);
 

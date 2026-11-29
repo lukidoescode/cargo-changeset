@@ -2,15 +2,15 @@ use std::path::Path;
 
 use changeset_git::DEFAULT_BASE_BRANCH;
 use changeset_manifest::InitConfig;
+use changeset_operations::LoadedProject;
 use changeset_operations::operations::{
     InitInput, InitInputBuilder, InitOperation, InitPlan, build_config_from_input,
 };
 use changeset_operations::providers::{FileSystemManifestWriter, FileSystemProjectProvider};
 use changeset_operations::traits::{
-    ChangelogSettingsInput, ChangesetConfigLoader, FilteringSettingsInput, GitSettingsInput,
-    InitInteractionProvider, ProjectContext, ProjectDiscoverer, VersionSettingsInput,
+    ChangelogSettingsInput, FilteringSettingsInput, GitSettingsInput, InitInteractionProvider,
+    ProjectContext, VersionSettingsInput,
 };
-use changeset_project::ProjectKind;
 
 use crate::commands::InitArgs;
 use crate::environment::is_interactive;
@@ -23,12 +23,8 @@ pub(super) fn run(args: InitArgs, start_path: &Path, writer: &dyn CliWriter) -> 
     let manifest_writer = FileSystemManifestWriter::new();
     let interaction_provider = TerminalInitInteractionProvider::new();
 
-    let project = project_provider.discover_project(start_path)?;
-    let (root_config, _) = project_provider.load_configs(&project)?;
-
-    let context = ProjectContext {
-        is_single_package: *project.kind() == ProjectKind::SinglePackage,
-    };
+    let loaded = LoadedProject::load(&project_provider, start_path)?;
+    let context = ProjectContext::for_project(loaded.project());
 
     let interactive_mode = !args.no_interactive && is_interactive();
 
@@ -47,26 +43,7 @@ pub(super) fn run(args: InitArgs, start_path: &Path, writer: &dyn CliWriter) -> 
     };
 
     let config = build_config_from_input(&input, context);
-
-    let changeset_dir_path = root_config.changeset_dir();
-    let full_changeset_dir = project.root().join(changeset_dir_path);
-    let dir_exists = full_changeset_dir.exists();
-    let gitkeep_exists = full_changeset_dir.join(".gitkeep").exists();
-
-    let metadata_section = match project.kind() {
-        ProjectKind::VirtualWorkspace | ProjectKind::WorkspaceWithRoot => {
-            changeset_manifest::MetadataSection::Workspace
-        }
-        ProjectKind::SinglePackage => changeset_manifest::MetadataSection::Package,
-    };
-
-    let plan = InitPlan::new(
-        full_changeset_dir,
-        dir_exists,
-        gitkeep_exists,
-        metadata_section,
-        config,
-    );
+    let plan = InitPlan::build(&loaded, config);
 
     print_summary(&plan, writer);
 
@@ -80,7 +57,7 @@ pub(super) fn run(args: InitArgs, start_path: &Path, writer: &dyn CliWriter) -> 
         .with_manifest_writer(manifest_writer)
         .with_interaction_provider(interaction_provider);
 
-    let output = operation.execute_plan(start_path, &plan)?;
+    let output = operation.execute_plan(&loaded, &plan)?;
 
     writer.blank();
     if output.created_dir() {

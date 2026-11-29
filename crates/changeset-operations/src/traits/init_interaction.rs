@@ -2,12 +2,22 @@ use changeset_git::DEFAULT_BASE_BRANCH;
 use changeset_manifest::{
     ChangelogLocation, ComparisonLinks, NoneBumpBehavior, TagFormat, ZeroVersionBehavior,
 };
+use changeset_project::{CargoProject, ProjectKind};
 
 use crate::Result;
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ProjectContext {
     pub is_single_package: bool,
+}
+
+impl ProjectContext {
+    #[must_use]
+    pub fn for_project(project: &CargoProject) -> Self {
+        Self {
+            is_single_package: *project.kind() == ProjectKind::SinglePackage,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -81,4 +91,36 @@ pub trait InitInteractionProvider: Send + Sync {
     ///
     /// Returns an error if the interaction cannot be completed.
     fn configure_filtering_settings(&self) -> Result<Option<FilteringSettingsInput>>;
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use changeset_project::{CargoProject, ProjectKind};
+
+    use super::ProjectContext;
+
+    fn project_of_kind(kind: ProjectKind) -> CargoProject {
+        CargoProject::new(PathBuf::from("/mock/project"), kind, Vec::new())
+    }
+
+    #[test]
+    fn project_context_for_single_package_project() {
+        let context = ProjectContext::for_project(&project_of_kind(ProjectKind::SinglePackage));
+
+        assert!(context.is_single_package);
+    }
+
+    #[test]
+    fn project_context_for_workspace_projects() {
+        for kind in [
+            ProjectKind::VirtualWorkspace,
+            ProjectKind::WorkspaceWithRoot,
+        ] {
+            let context = ProjectContext::for_project(&project_of_kind(kind));
+
+            assert!(!context.is_single_package);
+        }
+    }
 }

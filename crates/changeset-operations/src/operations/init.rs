@@ -1,20 +1,21 @@
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use changeset_core::CARGO_MANIFEST_FILENAME;
 use changeset_git::DEFAULT_BASE_BRANCH;
 use changeset_manifest::{InitConfig, MetadataSection};
-use changeset_project::{CargoProject, ProjectKind, RootChangesetConfig};
+use changeset_project::ProjectKind;
 
 use derive_builder::Builder;
 use gset::Getset;
 
-use crate::Result;
 use crate::traits::{
-    ChangelogSettingsInput, ChangesetConfigLoader, ChangesetDirectoryProvider,
-    FilteringSettingsInput, GitSettingsInput, InitInteractionProvider, ManifestMetadataWriter,
-    ProjectContext, ProjectDiscoverer, VersionSettingsInput,
+    ChangelogSettingsInput, ChangesetDirectoryProvider, FilteringSettingsInput, GitSettingsInput,
+    InitInteractionProvider, ManifestMetadataWriter, ProjectContext, VersionSettingsInput,
 };
+use crate::{LoadedProject, Result};
+
+const GITKEEP_FILENAME: &str = ".gitkeep";
 
 #[derive(Debug, Default, Builder, Getset)]
 #[builder(default)]
@@ -62,6 +63,31 @@ impl InitPlan {
             config,
         }
     }
+
+    /// Plans the initialization of `project`: the configured changeset directory, whether it
+    /// and its `.gitkeep` already exist, and the manifest section `config` is written to
+    /// (`[workspace.metadata.changeset]` for workspaces, `[package.metadata.changeset]` otherwise).
+    #[must_use]
+    pub fn build(project: &LoadedProject, config: InitConfig) -> Self {
+        let changeset_dir = project.changeset_dir();
+        let dir_exists = changeset_dir.exists();
+        let gitkeep_exists = changeset_dir.join(GITKEEP_FILENAME).exists();
+
+        let metadata_section = match project.project().kind() {
+            ProjectKind::VirtualWorkspace | ProjectKind::WorkspaceWithRoot => {
+                MetadataSection::Workspace
+            }
+            ProjectKind::SinglePackage => MetadataSection::Package,
+        };
+
+        Self::new(
+            changeset_dir,
+            dir_exists,
+            gitkeep_exists,
+            metadata_section,
+            config,
+        )
+    }
 }
 
 #[derive(Debug, Getset)]
@@ -105,7 +131,7 @@ pub struct InitOperation<P, M = (), I = ()> {
 
 impl<P> InitOperation<P, (), ()>
 where
-    P: ProjectDiscoverer + ChangesetConfigLoader + ChangesetDirectoryProvider,
+    P: ChangesetDirectoryProvider,
 {
     pub fn new(project_provider: P) -> Self {
         Self {
@@ -117,33 +143,14 @@ where
 
     /// # Errors
     ///
-    /// Returns an error if the project cannot be discovered.
-    pub fn prepare_simple(&self, start_path: &Path) -> Result<InitPlan> {
-        let project = self.project_provider.discover_project(start_path)?;
-        let (root_config, _) = self.project_provider.load_configs(&project)?;
-
-        Ok(build_init_plan(
-            &project,
-            &root_config,
-            InitConfig::default(),
-        ))
-    }
-
-    /// # Errors
-    ///
-    /// Returns an error if the changeset directory cannot be created.
-    pub fn execute_simple_plan(&self, start_path: &Path, plan: &InitPlan) -> Result<InitOutput> {
-        let project = self.project_provider.discover_project(start_path)?;
-        let (root_config, _) = self.project_provider.load_configs(&project)?;
-
-        let changeset_dir = self
-            .project_provider
-            .ensure_changeset_dir(&project, &root_config)?;
-
-        let gitkeep_path = changeset_dir.join(".gitkeep");
-        if !plan.gitkeep_exists() {
-            fs::write(&gitkeep_path, "")?;
-        }
+    /// Returns an error if the changeset directory or its `.gitkeep` file cannot be created.
+    pub fn execute_simple_plan(
+        &self,
+        project: &LoadedProject,
+        plan: &InitPlan,
+    ) -> Result<InitOutput> {
+        let changeset_dir =
+            create_changeset_dir_with_gitkeep(&self.project_provider, project, plan)?;
 
         Ok(InitOutput::new(
             changeset_dir,
@@ -156,17 +163,16 @@ where
 
     /// # Errors
     ///
-    /// Returns an error if the project cannot be discovered or the changeset
-    /// directory cannot be created.
-    pub fn execute_simple(&self, start_path: &Path) -> Result<InitOutput> {
-        let plan = self.prepare_simple(start_path)?;
-        self.execute_simple_plan(start_path, &plan)
+    /// Returns an error if the changeset directory or its `.gitkeep` file cannot be created.
+    pub fn execute_simple(&self, project: &LoadedProject) -> Result<InitOutput> {
+        let plan = InitPlan::build(project, InitConfig::default());
+        self.execute_simple_plan(project, &plan)
     }
 }
 
 impl<P, M, I> InitOperation<P, M, I>
 where
-    P: ProjectDiscoverer + ChangesetConfigLoader + ChangesetDirectoryProvider,
+    P: ChangesetDirectoryProvider,
 {
     #[must_use]
     pub fn with_manifest_writer<M2>(self, writer: M2) -> InitOperation<P, M2, I> {
@@ -189,48 +195,33 @@ where
 
 impl<P, M, I> InitOperation<P, M, I>
 where
-    P: ProjectDiscoverer + ChangesetConfigLoader + ChangesetDirectoryProvider,
+    P: ChangesetDirectoryProvider,
     M: ManifestMetadataWriter,
     I: InitInteractionProvider,
 {
     /// # Errors
     ///
-    /// Returns an error if the project cannot be discovered or configuration
-    /// cannot be built (e.g., interactive prompts fail).
-    pub fn prepare(&self, start_path: &Path, input: &InitInput) -> Result<InitPlan> {
-        let project = self.project_provider.discover_project(start_path)?;
-        let (root_config, _) = self.project_provider.load_configs(&project)?;
-
-        let context = ProjectContext {
-            is_single_package: *project.kind() == ProjectKind::SinglePackage,
-        };
+    /// Returns an error if the configuration cannot be built (e.g., interactive prompts fail).
+    pub fn prepare(&self, project: &LoadedProject, input: &InitInput) -> Result<InitPlan> {
+        let context = ProjectContext::for_project(project.project());
         let config = self.build_config(input, context)?;
 
-        Ok(build_init_plan(&project, &root_config, config))
+        Ok(InitPlan::build(project, config))
     }
 
     /// # Errors
     ///
-    /// Returns an error if the changeset directory cannot be created or
-    /// configuration cannot be written.
-    pub fn execute_plan(&self, start_path: &Path, plan: &InitPlan) -> Result<InitOutput> {
-        let project = self.project_provider.discover_project(start_path)?;
-        let (root_config, _) = self.project_provider.load_configs(&project)?;
-
-        let changeset_dir = self
-            .project_provider
-            .ensure_changeset_dir(&project, &root_config)?;
-
-        let gitkeep_path = changeset_dir.join(".gitkeep");
-        if !plan.gitkeep_exists() {
-            fs::write(&gitkeep_path, "")?;
-        }
+    /// Returns an error if the changeset directory or its `.gitkeep` file cannot be
+    /// created, or the configuration cannot be written.
+    pub fn execute_plan(&self, project: &LoadedProject, plan: &InitPlan) -> Result<InitOutput> {
+        let changeset_dir =
+            create_changeset_dir_with_gitkeep(&self.project_provider, project, plan)?;
 
         let wrote_config = if let Some(ref writer) = self.manifest_writer {
             if plan.config().is_empty() {
                 false
             } else {
-                let manifest_path = project.root().join(CARGO_MANIFEST_FILENAME);
+                let manifest_path = project.project().root().join(CARGO_MANIFEST_FILENAME);
                 writer.write_metadata(&manifest_path, plan.metadata_section(), plan.config())?;
                 true
             }
@@ -253,11 +244,11 @@ where
 
     /// # Errors
     ///
-    /// Returns an error if the project cannot be discovered, the changeset
-    /// directory cannot be created, or configuration cannot be written.
-    pub fn execute(&self, start_path: &Path, input: &InitInput) -> Result<InitOutput> {
-        let plan = self.prepare(start_path, input)?;
-        self.execute_plan(start_path, &plan)
+    /// Returns an error if the configuration cannot be built, the changeset directory
+    /// or its `.gitkeep` file cannot be created, or the configuration cannot be written.
+    pub fn execute(&self, project: &LoadedProject, input: &InitInput) -> Result<InitOutput> {
+        let plan = self.prepare(project, input)?;
+        self.execute_plan(project, &plan)
     }
 
     fn build_config(&self, input: &InitInput, context: ProjectContext) -> Result<InitConfig> {
@@ -280,30 +271,15 @@ where
     }
 }
 
-fn build_init_plan(
-    project: &CargoProject,
-    root_config: &RootChangesetConfig,
-    config: InitConfig,
-) -> InitPlan {
-    let changeset_dir_path = root_config.changeset_dir();
-    let full_changeset_dir = project.root().join(changeset_dir_path);
-    let dir_exists = full_changeset_dir.exists();
-    let gitkeep_exists = full_changeset_dir.join(".gitkeep").exists();
+#[must_use]
+pub fn build_config_from_input(input: &InitInput, context: ProjectContext) -> InitConfig {
+    if input.defaults() {
+        return build_default_config(context);
+    }
 
-    let metadata_section = match project.kind() {
-        ProjectKind::VirtualWorkspace | ProjectKind::WorkspaceWithRoot => {
-            MetadataSection::Workspace
-        }
-        ProjectKind::SinglePackage => MetadataSection::Package,
-    };
-
-    InitPlan::new(
-        full_changeset_dir,
-        dir_exists,
-        gitkeep_exists,
-        metadata_section,
-        config,
-    )
+    let mut config = InitConfig::default();
+    apply_settings_to_config(&mut config, input);
+    config
 }
 
 /// The tag format default varies by project type:
@@ -336,17 +312,6 @@ pub(crate) fn build_default_config(context: ProjectContext) -> InitConfig {
         comparison_links_template: None,
         ignored_files: None,
     }
-}
-
-#[must_use]
-pub fn build_config_from_input(input: &InitInput, context: ProjectContext) -> InitConfig {
-    if input.defaults() {
-        return build_default_config(context);
-    }
-
-    let mut config = InitConfig::default();
-    apply_settings_to_config(&mut config, input);
-    config
 }
 
 fn apply_settings_to_config(config: &mut InitConfig, input: &InitInput) {
@@ -388,6 +353,18 @@ fn apply_settings_to_config(config: &mut InitConfig, input: &InitInput) {
     }
 }
 
+fn create_changeset_dir_with_gitkeep<P: ChangesetDirectoryProvider>(
+    provider: &P,
+    project: &LoadedProject,
+    plan: &InitPlan,
+) -> Result<PathBuf> {
+    let changeset_dir = provider.ensure_changeset_dir(project.project(), project.root_config())?;
+    if !plan.gitkeep_exists() {
+        fs::write(changeset_dir.join(GITKEEP_FILENAME), "")?;
+    }
+    Ok(changeset_dir)
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -404,12 +381,13 @@ mod tests {
         std::fs::create_dir_all(&changeset_dir).expect("create changeset dir");
 
         let project_provider = MockProjectProvider::single_package("my-crate", "1.0.0")
-            .with_changeset_dir(changeset_dir.clone());
+            .with_project_root(dir.path().to_path_buf());
+        let loaded = project_provider.loaded_project();
 
         let operation = InitOperation::new(project_provider);
 
         let result = operation
-            .execute_simple(Path::new("/any"))
+            .execute_simple(&loaded)
             .expect("InitOperation failed for single-package project");
 
         assert_eq!(result.changeset_dir(), &changeset_dir);
@@ -423,12 +401,13 @@ mod tests {
 
         let project_provider =
             MockProjectProvider::workspace(vec![("crate-a", "1.0.0"), ("crate-b", "2.0.0")])
-                .with_changeset_dir(changeset_dir.clone());
+                .with_project_root(dir.path().to_path_buf());
+        let loaded = project_provider.loaded_project();
 
         let operation = InitOperation::new(project_provider);
 
         let result = operation
-            .execute_simple(Path::new("/any"))
+            .execute_simple(&loaded)
             .expect("InitOperation failed for workspace project");
 
         assert!(
@@ -446,12 +425,13 @@ mod tests {
         std::fs::create_dir_all(&changeset_dir).expect("create changeset dir");
 
         let project_provider = MockProjectProvider::single_package("my-crate", "1.0.0")
-            .with_changeset_dir(changeset_dir.clone());
+            .with_project_root(dir.path().to_path_buf());
+        let loaded = project_provider.loaded_project();
 
         let operation = InitOperation::new(project_provider);
 
         let result = operation
-            .execute_simple(Path::new("/any"))
+            .execute_simple(&loaded)
             .expect("InitOperation failed");
 
         assert!(result.created_gitkeep());
@@ -465,11 +445,12 @@ mod tests {
         std::fs::create_dir_all(&changeset_dir).expect("create changeset dir");
 
         let project_provider = MockProjectProvider::single_package("my-crate", "1.0.0")
-            .with_changeset_dir(changeset_dir.clone());
+            .with_project_root(dir.path().to_path_buf());
+        let loaded = project_provider.loaded_project();
 
         let operation = InitOperation::new(project_provider);
         let result = operation
-            .execute_simple(Path::new("/any"))
+            .execute_simple(&loaded)
             .expect("InitOperation failed");
 
         assert!(!result.created_dir());
@@ -484,7 +465,8 @@ mod tests {
         std::fs::create_dir_all(&changeset_dir).expect("create changeset dir");
 
         let project_provider = MockProjectProvider::single_package("my-crate", "1.0.0")
-            .with_changeset_dir(changeset_dir.clone());
+            .with_project_root(dir.path().to_path_buf());
+        let loaded = project_provider.loaded_project();
         let manifest_writer = Arc::new(MockManifestWriter::new());
         let interaction_provider = Arc::new(MockInitInteractionProvider::new());
 
@@ -498,7 +480,7 @@ mod tests {
             .expect("all fields have defaults");
 
         let result = operation
-            .execute(Path::new("/any"), &input)
+            .execute(&loaded, &input)
             .expect("InitOperation failed");
 
         assert!(result.wrote_config());
@@ -520,7 +502,8 @@ mod tests {
         std::fs::create_dir_all(&changeset_dir).expect("create changeset dir");
 
         let project_provider = MockProjectProvider::single_package("my-crate", "1.0.0")
-            .with_changeset_dir(changeset_dir.clone());
+            .with_project_root(dir.path().to_path_buf());
+        let loaded = project_provider.loaded_project();
         let manifest_writer = Arc::new(MockManifestWriter::new());
         let interaction_provider = Arc::new(MockInitInteractionProvider::new());
 
@@ -550,7 +533,7 @@ mod tests {
             .expect("all fields have defaults");
 
         let result = operation
-            .execute(Path::new("/any"), &input)
+            .execute(&loaded, &input)
             .expect("InitOperation failed");
 
         assert!(result.wrote_config());
@@ -577,7 +560,8 @@ mod tests {
         std::fs::create_dir_all(&changeset_dir).expect("create changeset dir");
 
         let project_provider = MockProjectProvider::single_package("my-crate", "1.0.0")
-            .with_changeset_dir(changeset_dir.clone());
+            .with_project_root(dir.path().to_path_buf());
+        let loaded = project_provider.loaded_project();
         let manifest_writer = Arc::new(MockManifestWriter::new());
         let interaction_provider = Arc::new(MockInitInteractionProvider::new());
 
@@ -598,7 +582,7 @@ mod tests {
             .expect("all fields have defaults");
 
         let result = operation
-            .execute(Path::new("/any"), &input)
+            .execute(&loaded, &input)
             .expect("InitOperation failed");
 
         assert!(result.wrote_config());
@@ -619,7 +603,8 @@ mod tests {
         std::fs::create_dir_all(&changeset_dir).expect("create changeset dir");
 
         let project_provider = MockProjectProvider::single_package("my-crate", "1.0.0")
-            .with_changeset_dir(changeset_dir.clone());
+            .with_project_root(dir.path().to_path_buf());
+        let loaded = project_provider.loaded_project();
         let manifest_writer = Arc::new(MockManifestWriter::new());
         let interaction_provider = Arc::new(MockInitInteractionProvider::all_defaults());
 
@@ -630,7 +615,7 @@ mod tests {
         let input = InitInput::default();
 
         let result = operation
-            .execute(Path::new("/any"), &input)
+            .execute(&loaded, &input)
             .expect("InitOperation failed");
 
         assert!(result.wrote_config());
@@ -651,7 +636,8 @@ mod tests {
         std::fs::create_dir_all(&changeset_dir).expect("create changeset dir");
 
         let project_provider = MockProjectProvider::single_package("my-crate", "1.0.0")
-            .with_changeset_dir(changeset_dir.clone());
+            .with_project_root(dir.path().to_path_buf());
+        let loaded = project_provider.loaded_project();
         let manifest_writer = Arc::new(MockManifestWriter::new());
         let interaction_provider = Arc::new(
             MockInitInteractionProvider::new()
@@ -667,7 +653,7 @@ mod tests {
         let input = InitInput::default();
 
         let result = operation
-            .execute(Path::new("/any"), &input)
+            .execute(&loaded, &input)
             .expect("InitOperation failed");
 
         assert!(result.wrote_config());
@@ -687,7 +673,8 @@ mod tests {
         std::fs::create_dir_all(&changeset_dir).expect("create changeset dir");
 
         let project_provider = MockProjectProvider::single_package("my-crate", "1.0.0")
-            .with_changeset_dir(changeset_dir.clone());
+            .with_project_root(dir.path().to_path_buf());
+        let loaded = project_provider.loaded_project();
         let manifest_writer = Arc::new(MockManifestWriter::new());
         let interaction_provider = Arc::new(MockInitInteractionProvider::all_skipped());
 
@@ -698,7 +685,7 @@ mod tests {
         let input = InitInput::default();
 
         let result = operation
-            .execute(Path::new("/any"), &input)
+            .execute(&loaded, &input)
             .expect("InitOperation failed");
 
         assert!(!result.wrote_config());
@@ -716,7 +703,8 @@ mod tests {
 
         let project_provider =
             MockProjectProvider::workspace(vec![("crate-a", "1.0.0"), ("crate-b", "2.0.0")])
-                .with_changeset_dir(changeset_dir.clone());
+                .with_project_root(dir.path().to_path_buf());
+        let loaded = project_provider.loaded_project();
         let manifest_writer = Arc::new(MockManifestWriter::new());
         let interaction_provider = Arc::new(MockInitInteractionProvider::new());
 
@@ -730,7 +718,7 @@ mod tests {
             .expect("all fields have defaults");
 
         let result = operation
-            .execute(Path::new("/any"), &input)
+            .execute(&loaded, &input)
             .expect("InitOperation failed");
 
         assert!(result.wrote_config());
@@ -749,7 +737,8 @@ mod tests {
         std::fs::create_dir_all(&changeset_dir).expect("create changeset dir");
 
         let project_provider = MockProjectProvider::single_package("my-crate", "1.0.0")
-            .with_changeset_dir(changeset_dir.clone());
+            .with_project_root(dir.path().to_path_buf());
+        let loaded = project_provider.loaded_project();
         let manifest_writer = Arc::new(MockManifestWriter::new());
         let interaction_provider = Arc::new(MockInitInteractionProvider::new());
 
@@ -763,7 +752,7 @@ mod tests {
             .expect("all fields have defaults");
 
         let result = operation
-            .execute(Path::new("/any"), &input)
+            .execute(&loaded, &input)
             .expect("InitOperation failed");
 
         assert!(result.wrote_config());
@@ -966,7 +955,8 @@ mod tests {
         std::fs::create_dir_all(&changeset_dir).expect("create changeset dir");
 
         let project_provider = MockProjectProvider::single_package("my-crate", "1.0.0")
-            .with_changeset_dir(changeset_dir.clone());
+            .with_project_root(dir.path().to_path_buf());
+        let loaded = project_provider.loaded_project();
         let manifest_writer = Arc::new(MockManifestWriter::new());
         let interaction_provider = Arc::new(
             MockInitInteractionProvider::new()
@@ -985,7 +975,7 @@ mod tests {
         let input = InitInput::default();
 
         let result = operation
-            .execute(Path::new("/any"), &input)
+            .execute(&loaded, &input)
             .expect("InitOperation failed");
 
         assert!(result.wrote_config());
@@ -1003,7 +993,8 @@ mod tests {
         std::fs::create_dir_all(&changeset_dir).expect("create changeset dir");
 
         let project_provider = MockProjectProvider::single_package("my-crate", "1.0.0")
-            .with_changeset_dir(changeset_dir.clone());
+            .with_project_root(dir.path().to_path_buf());
+        let loaded = project_provider.loaded_project();
         let manifest_writer = Arc::new(MockManifestWriter::new());
         let interaction_provider = Arc::new(MockInitInteractionProvider::new());
 
@@ -1024,12 +1015,66 @@ mod tests {
             .expect("all fields have defaults");
 
         let _ = operation
-            .execute(Path::new("/any"), &input)
+            .execute(&loaded, &input)
             .expect("InitOperation failed");
 
         let written = manifest_writer.written_metadata();
         assert_eq!(written.len(), 1);
         let (_, _, config) = &written[0];
         assert_eq!(config.base_branch, Some(String::from("develop")));
+    }
+
+    #[test]
+    fn init_plan_build_uses_workspace_section_for_workspaces() {
+        let dir = tempfile::tempdir().expect("create temp dir");
+        let changeset_dir = dir.path().join(".changeset");
+        std::fs::create_dir_all(&changeset_dir).expect("create changeset dir");
+        let loaded =
+            MockProjectProvider::workspace(vec![("crate-a", "1.0.0"), ("crate-b", "2.0.0")])
+                .with_project_root(dir.path().to_path_buf())
+                .loaded_project();
+
+        let plan = InitPlan::build(&loaded, InitConfig::default());
+
+        assert_eq!(plan.metadata_section(), MetadataSection::Workspace);
+        assert_eq!(plan.changeset_dir(), &changeset_dir);
+        assert!(plan.dir_exists());
+        assert!(!plan.gitkeep_exists());
+    }
+
+    #[test]
+    fn init_plan_build_uses_package_section_for_single_package() {
+        let dir = tempfile::tempdir().expect("create temp dir");
+        let loaded = MockProjectProvider::single_package("my-crate", "1.0.0")
+            .with_project_root(dir.path().to_path_buf())
+            .loaded_project();
+        let config = InitConfig {
+            commit: Some(false),
+            ..InitConfig::default()
+        };
+
+        let plan = InitPlan::build(&loaded, config);
+
+        assert_eq!(plan.metadata_section(), MetadataSection::Package);
+        assert_eq!(plan.changeset_dir(), &dir.path().join(".changeset"));
+        assert!(!plan.dir_exists());
+        assert!(!plan.gitkeep_exists());
+        assert_eq!(plan.config().commit, Some(false));
+    }
+
+    #[test]
+    fn init_plan_build_detects_existing_gitkeep() {
+        let dir = tempfile::tempdir().expect("create temp dir");
+        let changeset_dir = dir.path().join(".changeset");
+        std::fs::create_dir_all(&changeset_dir).expect("create changeset dir");
+        std::fs::write(changeset_dir.join(".gitkeep"), "").expect("write .gitkeep");
+        let loaded = MockProjectProvider::single_package("my-crate", "1.0.0")
+            .with_project_root(dir.path().to_path_buf())
+            .loaded_project();
+
+        let plan = InitPlan::build(&loaded, InitConfig::default());
+
+        assert!(plan.dir_exists());
+        assert!(plan.gitkeep_exists());
     }
 }
