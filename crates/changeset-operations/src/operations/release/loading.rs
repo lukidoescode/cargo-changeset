@@ -1,8 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use changeset_changelog::{
-    ComparisonLinksSetting, ComparisonUrlFormatter, RepositoryInfo, TemplateComparisonUrl,
-};
+use changeset_changelog::{ComparisonLinksSetting, RepositoryInfo};
 
 use crate::Result;
 use crate::error::OperationError;
@@ -56,16 +54,6 @@ pub(super) fn resolve_repo_info<G: GitStatusProvider>(
                 RepositoryInfo::from_url(&url).map_err(OperationError::ComparisonLinksUrlParse)?;
             Ok(Some(repo_info))
         }
-    }
-}
-
-pub(super) fn comparison_url_formatter(
-    repo_info: RepositoryInfo,
-    template: Option<&str>,
-) -> Box<dyn ComparisonUrlFormatter> {
-    match template.filter(|template| !template.trim().is_empty()) {
-        Some(template) => Box::new(TemplateComparisonUrl::for_repository(template, &repo_info)),
-        None => Box::new(repo_info),
     }
 }
 
@@ -137,57 +125,6 @@ mod tests {
                 result,
                 Err(OperationError::ComparisonLinksRequired)
             ));
-        }
-    }
-
-    mod comparison_url_formatter_tests {
-        use super::*;
-
-        const TEMPLATE: &str = "https://git.example.com/{repository}/compare/{base}..{target}";
-
-        fn repo_info(url: &str) -> RepositoryInfo {
-            RepositoryInfo::from_url(url).expect("valid repository url")
-        }
-
-        #[test]
-        fn uses_template_when_configured() {
-            let formatter = comparison_url_formatter(
-                repo_info("https://git.example.com/team/project"),
-                Some(TEMPLATE),
-            );
-
-            let url = formatter.format_comparison_url("a@v1.0.0", "a@v1.0.1");
-
-            assert_eq!(
-                url.as_deref(),
-                Some("https://git.example.com/team/project/compare/a@v1.0.0..a@v1.0.1")
-            );
-        }
-
-        #[test]
-        fn ignores_blank_template() {
-            let formatter =
-                comparison_url_formatter(repo_info("https://github.com/owner/repo"), Some("   "));
-
-            let url = formatter.format_comparison_url("a@v1.0.0", "a@v1.0.1");
-
-            assert_eq!(
-                url.as_deref(),
-                Some("https://github.com/owner/repo/compare/a@v1.0.0...a@v1.0.1")
-            );
-        }
-
-        #[test]
-        fn falls_back_to_forge_without_template() {
-            let formatter =
-                comparison_url_formatter(repo_info("https://github.com/owner/repo"), None);
-
-            let url = formatter.format_comparison_url("a@v1.0.0", "a@v1.0.1");
-
-            assert_eq!(
-                url.as_deref(),
-                Some("https://github.com/owner/repo/compare/a@v1.0.0...a@v1.0.1")
-            );
         }
     }
 }

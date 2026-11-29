@@ -258,7 +258,7 @@ impl ForgeStrategy for SourceHut {
 static FORGES: &[&dyn ForgeStrategy] = &[&GitHub, &GitLab, &Bitbucket, &Gitea, &SourceHut];
 
 #[must_use]
-pub fn expand_comparison_template(
+pub(crate) fn expand_comparison_template(
     template: &str,
     repository: &str,
     base_tag: &str,

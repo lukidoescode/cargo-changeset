@@ -1,5 +1,8 @@
 use serde::Deserialize;
 
+use crate::comparison::{ComparisonUrlFormatter, TemplateComparisonUrl};
+use crate::forge::RepositoryInfo;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ChangelogLocation {
@@ -55,6 +58,25 @@ impl ChangelogConfig {
     pub fn comparison_links_template(&self) -> Option<&str> {
         self.comparison_links_template.as_deref()
     }
+
+    /// Picks the formatter for `repository_info`: the configured template when it is not blank,
+    /// the forge-specific URL scheme otherwise.
+    #[must_use]
+    pub fn comparison_url_formatter(
+        &self,
+        repository_info: RepositoryInfo,
+    ) -> Box<dyn ComparisonUrlFormatter> {
+        match self
+            .comparison_links_template()
+            .filter(|template| !template.trim().is_empty())
+        {
+            Some(template) => Box::new(TemplateComparisonUrl::for_repository(
+                template,
+                &repository_info,
+            )),
+            None => Box::new(repository_info),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -106,5 +128,62 @@ mod tests {
 
         let result: Result<ChangelogConfig, _> = toml::from_str(toml);
         assert!(result.is_err());
+    }
+
+    mod comparison_url_formatter_tests {
+        use super::*;
+
+        const TEMPLATE: &str = "https://git.example.com/{repository}/compare/{base}..{target}";
+
+        fn repo_info(url: &str) -> RepositoryInfo {
+            RepositoryInfo::from_url(url).expect("valid repository url")
+        }
+
+        fn config_with_template(template: Option<&str>) -> ChangelogConfig {
+            ChangelogConfig::new(
+                ChangelogLocation::Root,
+                ComparisonLinksSetting::Auto,
+                template.map(str::to_owned),
+            )
+        }
+
+        #[test]
+        fn uses_template_when_configured() {
+            let formatter = config_with_template(Some(TEMPLATE))
+                .comparison_url_formatter(repo_info("https://git.example.com/team/project"));
+
+            let url = formatter.format_comparison_url("a@v1.0.0", "a@v1.0.1");
+
+            assert_eq!(
+                url.as_deref(),
+                Some("https://git.example.com/team/project/compare/a@v1.0.0..a@v1.0.1")
+            );
+        }
+
+        #[test]
+        fn ignores_blank_template() {
+            let formatter = config_with_template(Some("   "))
+                .comparison_url_formatter(repo_info("https://github.com/owner/repo"));
+
+            let url = formatter.format_comparison_url("a@v1.0.0", "a@v1.0.1");
+
+            assert_eq!(
+                url.as_deref(),
+                Some("https://github.com/owner/repo/compare/a@v1.0.0...a@v1.0.1")
+            );
+        }
+
+        #[test]
+        fn falls_back_to_forge_without_template() {
+            let formatter = config_with_template(None)
+                .comparison_url_formatter(repo_info("https://github.com/owner/repo"));
+
+            let url = formatter.format_comparison_url("a@v1.0.0", "a@v1.0.1");
+
+            assert_eq!(
+                url.as_deref(),
+                Some("https://github.com/owner/repo/compare/a@v1.0.0...a@v1.0.1")
+            );
+        }
     }
 }

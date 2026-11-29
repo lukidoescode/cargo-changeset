@@ -110,12 +110,7 @@ where
             project_root,
             changelog_config,
         )?
-        .map(|repo_info| {
-            super::loading::comparison_url_formatter(
-                repo_info,
-                changelog_config.comparison_links_template(),
-            )
-        });
+        .map(|repo_info| changelog_config.comparison_url_formatter(repo_info));
         let ctx = super::changelog_strategy::ChangelogGenerateContext {
             project_root,
             aggregator,
