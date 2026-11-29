@@ -9,9 +9,10 @@ use indexmap::IndexMap;
 
 use super::classifiers::{self, EarlyReturnDecision};
 use super::context::ReleaseSagaContext;
+use super::file_snapshot::{FileSnapshot, capture_file_snapshots};
 use super::saga_data::{
-    AdditionalManifestInfo, InheritingPackage, ReleaseSagaData, SagaReleaseOptions,
-    VersionTrackingWrite, WorkspaceVersionConversion,
+    AdditionalManifestInfo, CARGO_LOCKFILE_FILENAME, InheritingPackage, ReleaseSagaData,
+    SagaReleaseOptions, VersionTrackingWrite, WorkspaceVersionConversion,
 };
 use super::saga_steps::{
     ClearChangesetsConsumedStep, ConvertInheritedVersionsStep, CreateCommitStep, CreateTagsStep,
@@ -32,7 +33,7 @@ use crate::planner::VersionPlanner;
 use crate::traits::{
     AdditionalPackageDiscoverer, ChangelogWriter, ChangesetReader, ChangesetWriter,
     DependencyGraphProvider, ExternalManifestVersionReader, ExternalManifestVersionWriter,
-    FullGitProvider, FullManifestWriter, ManifestSnapshotIO, ReleaseStateIO,
+    FileSnapshotIO, FullGitProvider, FullManifestWriter, ReleaseStateIO,
 };
 use crate::types::PackageVersion;
 use crate::{LoadedProject, Result};
@@ -49,7 +50,7 @@ pub struct ReleaseOperation<P, RW, M, C, G, S> {
 impl<P, RW, M, C, G, S> ReleaseOperation<P, RW, M, C, G, S>
 where
     P: AdditionalPackageDiscoverer + DependencyGraphProvider,
-    RW: ChangesetReader + ChangesetWriter + Send + Sync + 'static,
+    RW: ChangesetReader + ChangesetWriter + FileSnapshotIO + Send + Sync + 'static,
     M: FullManifestWriter
         + ExternalManifestVersionWriter
         + ExternalManifestVersionReader
@@ -477,6 +478,13 @@ where
             })
             .collect();
 
+        let changeset_snapshots = capture_file_snapshots(
+            self.changeset_io.as_ref(),
+            context.changeset_files.iter().cloned(),
+        )?;
+        let consumed_changeset_snapshots = self.capture_consumed_changesets(context)?;
+        let lockfile_snapshot = self.capture_lockfile(context)?;
+
         let saga_data = ReleaseSagaData::new(
             context.changeset_dir.clone(),
             context
@@ -487,8 +495,10 @@ where
             plan.output.planned_releases().clone(),
             package_paths,
             plan.output.changelog_updates().clone(),
-            context.changeset_files.clone(),
+            changeset_snapshots,
         )
+        .with_consumed_changesets(consumed_changeset_snapshots)
+        .with_lockfile_snapshot(lockfile_snapshot)
         .with_options(SagaReleaseOptions {
             classification: context.classification,
             git_options: context.git_options,
@@ -505,6 +515,28 @@ where
         Ok(ReleaseOutcome::Executed(
             plan.output.with_git_result(result.into_git_result()),
         ))
+    }
+
+    fn capture_consumed_changesets(&self, context: &ReleaseContext) -> Result<Vec<FileSnapshot>> {
+        if !context.classification.is_graduating {
+            return Ok(Vec::new());
+        }
+        let consumed_paths = self
+            .changeset_io
+            .list_consumed_changesets(&context.changeset_dir)?;
+        capture_file_snapshots(self.changeset_io.as_ref(), consumed_paths)
+    }
+
+    fn capture_lockfile(&self, context: &ReleaseContext) -> Result<Option<FileSnapshot>> {
+        if !context.git_options.should_commit {
+            return Ok(None);
+        }
+        let lockfile_path = context
+            .loaded
+            .project()
+            .root()
+            .join(CARGO_LOCKFILE_FILENAME);
+        FileSnapshot::capture(self.manifest_writer.as_ref(), lockfile_path).map(Some)
     }
 
     fn execute_release_saga(
@@ -577,7 +609,7 @@ impl<P, RW, M, C, G, S> ReleaseOperation<P, RW, M, C, G, S> {
 }
 
 fn collect_workspace_version_conversion(
-    snapshots: &impl ManifestSnapshotIO,
+    snapshots: &impl FileSnapshotIO,
     packages: &[PackageInfo],
     inherited: &[String],
 ) -> Result<Option<WorkspaceVersionConversion>> {
@@ -592,12 +624,11 @@ fn collect_workspace_version_conversion(
     let inheriting_packages = inheriting
         .iter()
         .map(|pkg| {
-            let manifest_path = pkg.path().join(CARGO_MANIFEST_FILENAME);
-            let original_content = snapshots.read_manifest(&manifest_path)?;
+            let manifest_snapshot =
+                FileSnapshot::capture(snapshots, pkg.path().join(CARGO_MANIFEST_FILENAME))?;
             Ok(InheritingPackage {
                 name: pkg.name().clone(),
-                manifest_path,
-                original_content,
+                manifest_snapshot,
             })
         })
         .collect::<Result<Vec<_>>>()?;
@@ -654,7 +685,7 @@ mod tests {
     ) -> ReleaseOperation<P, RW, M, MockChangelogWriter, MockGitProvider, MockReleaseStateIO>
     where
         P: AdditionalPackageDiscoverer + DependencyGraphProvider,
-        RW: ChangesetReader + ChangesetWriter + Send + Sync + 'static,
+        RW: ChangesetReader + ChangesetWriter + FileSnapshotIO + Send + Sync + 'static,
         M: FullManifestWriter
             + ExternalManifestVersionWriter
             + ExternalManifestVersionReader

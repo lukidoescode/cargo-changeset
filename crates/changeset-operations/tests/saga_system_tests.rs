@@ -120,6 +120,19 @@ edition.workspace = true
     dir
 }
 
+fn generate_lockfile(dir: &TempDir) {
+    let output = Command::new("cargo")
+        .args(["generate-lockfile"])
+        .current_dir(dir.path())
+        .output()
+        .expect("cargo generate-lockfile");
+    assert!(
+        output.status.success(),
+        "cargo generate-lockfile failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
 fn init_git_repo(dir: &TempDir) {
     Command::new("git")
         .args(["init"])
@@ -371,42 +384,57 @@ fn system_test_successful_release_workspace() {
 
 #[test]
 fn system_test_rollback_on_tag_conflict() {
-    let dir = create_single_package_project();
-    init_git_repo(&dir);
-    git_add_all(&dir);
-    git_commit(&dir, "Initial commit");
+    for lockfile_existed in [false, true] {
+        let dir = create_single_package_project();
+        if lockfile_existed {
+            generate_lockfile(&dir);
+        }
+        init_git_repo(&dir);
+        git_add_all(&dir);
+        git_commit(&dir, "Initial commit");
 
-    write_changeset(&dir, "fix.md", "my-crate", "patch", "Fix a bug");
-    git_add_all(&dir);
-    git_commit(&dir, "Add changeset");
+        write_changeset(&dir, "fix.md", "my-crate", "patch", "Fix a bug");
+        git_add_all(&dir);
+        git_commit(&dir, "Add changeset");
 
-    create_tag(&dir, "v1.0.1");
+        create_tag(&dir, "v1.0.1");
 
-    let initial_version = read_version(&dir.path().join("Cargo.toml"));
-    let initial_commit_count = git_log_count(&dir);
+        let lockfile_path = dir.path().join("Cargo.lock");
+        let changeset_path = dir.path().join(".changeset/changesets/fix.md");
+        let initial_version = read_version(&dir.path().join("Cargo.toml"));
+        let initial_commit_count = git_log_count(&dir);
+        let initial_lockfile = fs::read(&lockfile_path).ok();
+        let initial_changeset = fs::read(&changeset_path).expect("read changeset");
 
-    let result = run_release_with_git(&dir, false, false, false);
+        let result = run_release_with_git(&dir, false, false, false);
 
-    assert!(result.is_err(), "release should fail due to tag conflict");
-
-    let final_version = read_version(&dir.path().join("Cargo.toml"));
-    assert_eq!(
-        final_version, initial_version,
-        "version should be restored to original"
-    );
-
-    let final_commit_count = git_log_count(&dir);
-    assert_eq!(
-        final_commit_count, initial_commit_count,
-        "commit should be reset"
-    );
-
-    // Note: Changeset files are deleted via git (DeleteChangesetFilesStep uses
-    // git_provider.delete_files()), but the restore uses changeset_rw.restore_changeset().
-    // The backup is captured during execute() and stored in the output, but
-    // compensation receives the original input (before backup was captured).
-    // This is a known limitation in the current saga data flow design.
-    // The changeset file may or may not be restored depending on implementation details.
+        assert!(
+            matches!(result, Err(OperationError::SagaFailed { .. })),
+            "release should fail due to tag conflict with a complete rollback \
+             (lockfile existed: {lockfile_existed}), got {result:?}"
+        );
+        assert_eq!(
+            read_version(&dir.path().join("Cargo.toml")),
+            initial_version,
+            "version should be restored to original (lockfile existed: {lockfile_existed})"
+        );
+        assert_eq!(
+            git_log_count(&dir),
+            initial_commit_count,
+            "commit should be reset (lockfile existed: {lockfile_existed})"
+        );
+        assert_eq!(
+            fs::read(&lockfile_path).ok(),
+            initial_lockfile,
+            "Cargo.lock should be restored byte for byte, or removed if the release created it \
+             (lockfile existed: {lockfile_existed})"
+        );
+        assert_eq!(
+            fs::read(&changeset_path).expect("deleted changeset should be restored"),
+            initial_changeset,
+            "changeset file should be restored byte for byte (lockfile existed: {lockfile_existed})"
+        );
+    }
 }
 
 #[test]

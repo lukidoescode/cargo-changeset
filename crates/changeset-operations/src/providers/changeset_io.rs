@@ -8,7 +8,10 @@ use semver::Version;
 
 use crate::Result;
 use crate::error::OperationError;
-use crate::traits::{ChangesetReader, ChangesetWriter};
+use crate::traits::{ChangesetReader, ChangesetWriter, FileSnapshotIO};
+use crate::types::FileContent;
+
+use super::file_snapshot;
 
 const MAX_FILENAME_ATTEMPTS: usize = 100;
 
@@ -143,19 +146,6 @@ impl ChangesetWriter for FileSystemChangesetIO {
         Ok(file_path)
     }
 
-    fn restore_changeset(&self, path: &Path, changeset: &Changeset) -> Result<()> {
-        let full_path = if path.is_absolute() {
-            path.to_path_buf()
-        } else {
-            self.project_root.join(path)
-        };
-
-        let content = serialize_changeset(changeset)?;
-        fs::write(&full_path, content).map_err(OperationError::ChangesetFileWrite)?;
-
-        Ok(())
-    }
-
     fn filename_exists(&self, changeset_dir: &Path, filename: &str) -> bool {
         changeset_dir
             .join(CHANGESETS_SUBDIR)
@@ -188,21 +178,15 @@ impl ChangesetWriter for FileSystemChangesetIO {
         }
         Ok(())
     }
+}
 
-    fn restore_consumed_for_prerelease(
-        &self,
-        changeset_dir: &Path,
-        paths: &[&Path],
-        version: &str,
-    ) -> Result<()> {
-        let version_string = version.to_owned();
-        for path in paths {
-            let full_path = self.resolve_changeset_path(changeset_dir, path)?;
-            update_changeset_file(&full_path, |changeset| {
-                changeset.set_consumed_for_prerelease(Some(version_string.clone()));
-            })?;
-        }
-        Ok(())
+impl FileSnapshotIO for FileSystemChangesetIO {
+    fn snapshot_file(&self, path: &Path) -> Result<FileContent> {
+        file_snapshot::snapshot_file(&self.project_root.join(path))
+    }
+
+    fn restore_file(&self, path: &Path, content: &FileContent) -> Result<()> {
+        file_snapshot::restore_file(&self.project_root.join(path), content)
     }
 }
 

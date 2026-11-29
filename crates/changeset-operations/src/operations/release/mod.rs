@@ -3,6 +3,7 @@ mod classifiers;
 mod config_builder;
 mod context;
 mod dependency_expansion;
+mod file_snapshot;
 mod loading;
 mod operation;
 mod saga_data;

@@ -7,19 +7,19 @@ use semver::Version;
 use tracing::debug;
 
 use super::context::ReleaseSagaContext;
+use super::file_snapshot::{collect_restore_failures, restore_file_snapshots};
 use super::saga_data::{
-    DependencyUpdate, InheritingPackage, ManifestUpdate, ReleaseSagaData,
+    CARGO_LOCKFILE_FILENAME, DependencyUpdate, InheritingPackage, ManifestUpdate, ReleaseSagaData,
     VersionTrackingWriteRecord,
 };
 use super::tag_naming::ReleaseTagNamer;
 use super::{CommitResult, TagResult};
+use crate::OperationError;
 use crate::traits::{
-    ChangelogWriter, ChangesetReader, ChangesetWriter, ExternalManifestVersionReader,
-    ExternalManifestVersionWriter, GitCommitProvider, GitStagingProvider, GitTagProvider,
-    LockfileUpdater, ManifestDependencyWriter, ManifestSnapshotIO, ManifestVersionWriter,
-    ReleaseStateIO, WorkspaceVersionManager,
+    ChangelogWriter, ChangesetWriter, ExternalManifestVersionReader, ExternalManifestVersionWriter,
+    FileSnapshotIO, GitCommitProvider, GitStagingProvider, GitTagProvider, LockfileUpdater,
+    ManifestDependencyWriter, ManifestVersionWriter, ReleaseStateIO, WorkspaceVersionManager,
 };
-use crate::{ManifestRestoreFailure, OperationError};
 
 macro_rules! saga_step_struct {
     ($name:ident) => {
@@ -49,7 +49,7 @@ saga_step_struct!(ConvertInheritedVersionsStep);
 impl<G, M, RW, S, C> SagaStep for ConvertInheritedVersionsStep<G, M, RW, S, C>
 where
     G: Send + Sync,
-    M: ManifestVersionWriter + ManifestSnapshotIO,
+    M: ManifestVersionWriter + FileSnapshotIO,
     RW: Send + Sync,
     S: Send + Sync,
     C: Send + Sync,
@@ -72,7 +72,7 @@ where
             for (index, package) in conversion.inheriting_packages.iter().enumerate() {
                 if let Err(error) = convert_inherited_version(
                     ctx.manifest_writer(),
-                    &package.manifest_path,
+                    &package.manifest_snapshot.path,
                     &conversion.workspace_version,
                 ) {
                     let attempted = &conversion.inheriting_packages[..=index];
@@ -93,11 +93,13 @@ where
                 count = conversion.inheriting_packages.len(),
                 "restoring inheriting manifests from snapshots"
             );
-            let failures =
-                restore_manifest_snapshots(ctx.manifest_writer(), &conversion.inheriting_packages);
-            if !failures.is_empty() {
-                return Err(OperationError::ManifestRestoreFailed { failures });
-            }
+            restore_file_snapshots(
+                ctx.manifest_writer(),
+                conversion
+                    .inheriting_packages
+                    .iter()
+                    .map(|package| &package.manifest_snapshot),
+            )?;
         }
         Ok(())
     }
@@ -463,7 +465,7 @@ saga_step_struct!(UpdateLockfileStep);
 impl<G, M, RW, S, C> SagaStep for UpdateLockfileStep<G, M, RW, S, C>
 where
     G: Send + Sync,
-    M: LockfileUpdater,
+    M: LockfileUpdater + FileSnapshotIO,
     RW: Send + Sync,
     S: Send + Sync,
     C: Send + Sync,
@@ -486,21 +488,14 @@ where
             return Ok(input);
         }
 
-        input.lockfile_backup = ctx.manifest_writer().read_lockfile(ctx.project_root())?;
         ctx.manifest_writer().update_lockfile(ctx.project_root())?;
-        input.lockfile_path = Some(ctx.project_root().join("Cargo.lock"));
+        input.lockfile_path = Some(ctx.project_root().join(CARGO_LOCKFILE_FILENAME));
 
         Ok(input)
     }
 
     fn compensate(&self, ctx: &Self::Context, input: Self::Input) -> Result<(), Self::Error> {
-        if let Some(backup) = &input.lockfile_backup {
-            ctx.manifest_writer()
-                .restore_lockfile(ctx.project_root(), backup)?;
-        } else if input.lockfile_path.is_some() {
-            ctx.manifest_writer().remove_lockfile(ctx.project_root())?;
-        }
-        Ok(())
+        restore_file_snapshots(ctx.manifest_writer(), &input.lockfile_snapshot)
     }
 
     fn compensation_description(&self) -> String {
@@ -539,7 +534,7 @@ where
             let paths_refs: Vec<&Path> = input
                 .changeset_files
                 .iter()
-                .map(|f| f.path.as_path())
+                .map(|snapshot| snapshot.path.as_path())
                 .collect();
             ctx.changeset_rw().mark_consumed_for_prerelease(
                 input.changeset_dir(),
@@ -559,14 +554,10 @@ where
             let files_to_clear: Vec<&Path> = input
                 .changeset_files
                 .iter()
-                .filter(|f| f.original_consumed_status.is_none())
-                .map(|f| f.path.as_path())
+                .map(|snapshot| snapshot.path.as_path())
                 .collect();
-
-            if !files_to_clear.is_empty() {
-                ctx.changeset_rw()
-                    .clear_consumed_for_prerelease(input.changeset_dir(), &files_to_clear)?;
-            }
+            ctx.changeset_rw()
+                .clear_consumed_for_prerelease(input.changeset_dir(), &files_to_clear)?;
         }
         Ok(())
     }
@@ -582,7 +573,7 @@ impl<G, M, RW, S, C> SagaStep for ClearChangesetsConsumedStep<G, M, RW, S, C>
 where
     G: Send + Sync,
     M: Send + Sync,
-    RW: ChangesetReader + ChangesetWriter,
+    RW: ChangesetWriter + FileSnapshotIO,
     S: Send + Sync,
     C: Send + Sync,
 {
@@ -600,41 +591,22 @@ where
         ctx: &Self::Context,
         mut input: Self::Input,
     ) -> Result<Self::Output, Self::Error> {
-        if input.classification.is_graduating {
-            let consumed_paths = ctx
-                .changeset_rw()
-                .list_consumed_changesets(input.changeset_dir())?;
-
-            if !consumed_paths.is_empty() {
-                let mut consumed_files = Vec::new();
-                for path in &consumed_paths {
-                    let changeset = ctx.changeset_rw().read_changeset(path)?;
-                    consumed_files.push(super::steps::ChangesetFileState {
-                        path: path.clone(),
-                        original_consumed_status: changeset.consumed_for_prerelease().cloned(),
-                        backup: Some(changeset),
-                    });
-                }
-
-                let paths_refs: Vec<&Path> = consumed_paths.iter().map(AsRef::as_ref).collect();
-                ctx.changeset_rw()
-                    .clear_consumed_for_prerelease(input.changeset_dir(), &paths_refs)?;
-                input.consumed_state = super::saga_data::ChangesetConsumedState::Cleared;
-                input.consumed_files_cleared = consumed_files;
-            }
+        if should_clear_consumed_changesets(&input) {
+            let paths_refs: Vec<&Path> = input
+                .consumed_changesets
+                .iter()
+                .map(|snapshot| snapshot.path.as_path())
+                .collect();
+            ctx.changeset_rw()
+                .clear_consumed_for_prerelease(input.changeset_dir(), &paths_refs)?;
+            input.consumed_state = super::saga_data::ChangesetConsumedState::Cleared;
         }
         Ok(input)
     }
 
     fn compensate(&self, ctx: &Self::Context, input: Self::Input) -> Result<(), Self::Error> {
-        for file_state in &input.consumed_files_cleared {
-            if let Some(original_version) = &file_state.original_consumed_status {
-                ctx.changeset_rw().restore_consumed_for_prerelease(
-                    input.changeset_dir(),
-                    &[file_state.path.as_path()],
-                    original_version,
-                )?;
-            }
+        if should_clear_consumed_changesets(&input) {
+            restore_file_snapshots(ctx.changeset_rw(), &input.consumed_changesets)?;
         }
         Ok(())
     }
@@ -650,7 +622,7 @@ impl<G, M, RW, S, C> SagaStep for DeleteChangesetFilesStep<G, M, RW, S, C>
 where
     G: GitStagingProvider,
     M: Send + Sync,
-    RW: ChangesetReader + ChangesetWriter,
+    RW: FileSnapshotIO,
     S: Send + Sync,
     C: Send + Sync,
 {
@@ -668,37 +640,26 @@ where
         ctx: &Self::Context,
         mut input: Self::Input,
     ) -> Result<Self::Output, Self::Error> {
-        let should_delete = input.git_options.should_delete_changesets
-            && !input.classification.is_prerelease_release
-            && !input.classification.is_prerelease_graduation;
-
-        if should_delete && !input.changeset_files.is_empty() {
-            for file_state in &mut input.changeset_files {
-                file_state.backup = Some(ctx.changeset_rw().read_changeset(&file_state.path)?);
-            }
-
+        if should_delete_changeset_files(&input) {
             let paths_refs: Vec<&Path> = input
                 .changeset_files
                 .iter()
-                .map(|f| f.path.as_path())
+                .map(|snapshot| snapshot.path.as_path())
                 .collect();
             ctx.git_provider()
                 .delete_files(ctx.project_root(), &paths_refs)?;
             input.changesets_deleted = input
                 .changeset_files
                 .iter()
-                .map(|f| f.path.clone())
+                .map(|snapshot| snapshot.path.clone())
                 .collect();
         }
         Ok(input)
     }
 
     fn compensate(&self, ctx: &Self::Context, input: Self::Input) -> Result<(), Self::Error> {
-        for file_state in &input.changeset_files {
-            if let Some(changeset) = &file_state.backup {
-                ctx.changeset_rw()
-                    .restore_changeset(&file_state.path, changeset)?;
-            }
+        if should_delete_changeset_files(&input) {
+            restore_file_snapshots(ctx.changeset_rw(), &input.changeset_files)?;
         }
         Ok(())
     }
@@ -748,7 +709,7 @@ where
                 conversion
                     .inheriting_packages
                     .iter()
-                    .map(|package| package.manifest_path.clone()),
+                    .map(|package| package.manifest_snapshot.path.clone()),
             );
         }
 
@@ -1121,11 +1082,14 @@ fn convert_inherited_version(
 }
 
 fn roll_back_conversion(
-    writer: &impl ManifestSnapshotIO,
+    writer: &impl FileSnapshotIO,
     attempted: &[InheritingPackage],
     error: OperationError,
 ) -> OperationError {
-    let restore_failures = restore_manifest_snapshots(writer, attempted);
+    let restore_failures = collect_restore_failures(
+        writer,
+        attempted.iter().map(|package| &package.manifest_snapshot),
+    );
     if restore_failures.is_empty() {
         error
     } else {
@@ -1136,22 +1100,15 @@ fn roll_back_conversion(
     }
 }
 
-fn restore_manifest_snapshots(
-    writer: &impl ManifestSnapshotIO,
-    packages: &[InheritingPackage],
-) -> Vec<ManifestRestoreFailure> {
-    packages
-        .iter()
-        .filter_map(|package| {
-            writer
-                .restore_manifest(&package.manifest_path, &package.original_content)
-                .err()
-                .map(|error| ManifestRestoreFailure {
-                    manifest_path: package.manifest_path.clone(),
-                    error: Box::new(error),
-                })
-        })
-        .collect()
+fn should_clear_consumed_changesets(input: &ReleaseSagaData) -> bool {
+    input.classification.is_graduating && !input.consumed_changesets.is_empty()
+}
+
+fn should_delete_changeset_files(input: &ReleaseSagaData) -> bool {
+    input.git_options.should_delete_changesets
+        && !input.classification.is_prerelease_release
+        && !input.classification.is_prerelease_graduation
+        && !input.changeset_files.is_empty()
 }
 
 #[cfg(test)]
@@ -1165,10 +1122,12 @@ mod tests {
     use semver::Version;
 
     use super::*;
+    use crate::FileContent;
     use crate::mocks::{
         MockChangelogWriter, MockChangesetReader, MockGitProvider, MockManifestWriter,
         MockReleaseStateIO,
     };
+    use crate::operations::release::file_snapshot::FileSnapshot;
     use crate::operations::release::saga_data::{
         AdditionalManifestInfo, SagaReleaseOptions, WorkspaceVersionConversion,
     };
@@ -1254,8 +1213,10 @@ mod tests {
     fn make_test_snapshot(name: &str, manifest_path: &str) -> InheritingPackage {
         InheritingPackage {
             name: name.to_string(),
-            manifest_path: PathBuf::from(manifest_path),
-            original_content: format!("original {manifest_path}").into_bytes(),
+            manifest_snapshot: FileSnapshot {
+                path: PathBuf::from(manifest_path),
+                content: FileContent::Present(format!("original {manifest_path}").into_bytes()),
+            },
         }
     }
 
@@ -1269,14 +1230,14 @@ mod tests {
         }
     }
 
-    fn snapshot_entries(conversion: &WorkspaceVersionConversion) -> Vec<(PathBuf, Vec<u8>)> {
+    fn snapshot_entries(conversion: &WorkspaceVersionConversion) -> Vec<(PathBuf, FileContent)> {
         conversion
             .inheriting_packages
             .iter()
             .map(|package| {
                 (
-                    package.manifest_path.clone(),
-                    package.original_content.clone(),
+                    package.manifest_snapshot.path.clone(),
+                    package.manifest_snapshot.content.clone(),
                 )
             })
             .collect()
@@ -1306,7 +1267,7 @@ mod tests {
                 (PathBuf::from(PKG_B_MANIFEST), expected_version),
             ]
         );
-        assert!(manifest_writer.restored_manifests().is_empty());
+        assert!(manifest_writer.restored_files().is_empty());
 
         Ok(())
     }
@@ -1326,7 +1287,7 @@ mod tests {
         SagaStep::compensate(&step, &ctx, result)?;
 
         assert!(manifest_writer.written_versions().is_empty());
-        assert!(manifest_writer.restored_manifests().is_empty());
+        assert!(manifest_writer.restored_files().is_empty());
 
         Ok(())
     }
@@ -1358,7 +1319,7 @@ mod tests {
             vec![(PathBuf::from(PKG_A_MANIFEST), "1.0.0".parse()?)]
         );
         assert_eq!(
-            manifest_writer.restored_manifests(),
+            manifest_writer.restored_files(),
             snapshot_entries(&conversion)
         );
 
@@ -1381,7 +1342,7 @@ mod tests {
         SagaStep::compensate(&step, &ctx, input)?;
 
         assert_eq!(
-            manifest_writer.restored_manifests(),
+            manifest_writer.restored_files(),
             snapshot_entries(&conversion)
         );
 
@@ -1392,7 +1353,7 @@ mod tests {
     fn convert_inherited_versions_compensation_restores_remaining_manifests_after_a_failed_restore()
     {
         let manifest_writer = Arc::new(
-            MockManifestWriter::new().with_restore_manifest_failure(PathBuf::from(PKG_A_MANIFEST)),
+            MockManifestWriter::new().with_restore_file_failure(PathBuf::from(PKG_A_MANIFEST)),
         );
         let ctx = make_test_context(
             Arc::new(MockGitProvider::new()),
@@ -1406,13 +1367,13 @@ mod tests {
 
         let result = SagaStep::compensate(&step, &ctx, input);
 
-        let Err(OperationError::ManifestRestoreFailed { failures }) = result else {
-            panic!("expected ManifestRestoreFailed, got {result:?}");
+        let Err(OperationError::FileRestoreFailed { failures }) = result else {
+            panic!("expected FileRestoreFailed, got {result:?}");
         };
-        let failed_paths: Vec<_> = failures.iter().map(|f| f.manifest_path.clone()).collect();
+        let failed_paths: Vec<_> = failures.iter().map(|f| f.path.clone()).collect();
         assert_eq!(failed_paths, vec![PathBuf::from(PKG_A_MANIFEST)]);
         assert_eq!(
-            manifest_writer.restored_manifests(),
+            manifest_writer.restored_files(),
             snapshot_entries(&conversion)[1..].to_vec()
         );
     }
@@ -1429,8 +1390,10 @@ mod tests {
             workspace_version: "1.0.0".parse()?,
             inheriting_packages: vec![InheritingPackage {
                 name: "pkg-a".to_string(),
-                original_content: manifest_writer.read_manifest(&manifest_path)?,
-                manifest_path: manifest_path.clone(),
+                manifest_snapshot: FileSnapshot::capture(
+                    manifest_writer.as_ref(),
+                    manifest_path.clone(),
+                )?,
             }],
         };
         let ctx = ReleaseSagaContext::new(
@@ -1821,95 +1784,6 @@ mod tests {
         let result = SagaStep::execute(&step, &ctx, input)?;
 
         assert!(result.lockfile_path.is_none());
-        assert!(result.lockfile_backup.is_none());
-
-        Ok(())
-    }
-
-    #[test]
-    fn update_lockfile_compensate_restores_from_backup() -> anyhow::Result<()> {
-        let manifest_writer = Arc::new(
-            MockManifestWriter::new().with_lockfile_content(b"original-lockfile".to_vec()),
-        );
-        let ctx = make_test_context(
-            Arc::new(MockGitProvider::new()),
-            Arc::clone(&manifest_writer),
-            Arc::new(MockChangesetReader::new()),
-            Arc::new(MockReleaseStateIO::new()),
-        );
-
-        let step: UpdateLockfileStep<
-            MockGitProvider,
-            MockManifestWriter,
-            MockChangesetReader,
-            MockReleaseStateIO,
-            MockChangelogWriter,
-        > = UpdateLockfileStep::new();
-        let mut input = make_test_data();
-        input.lockfile_backup = Some(b"original-lockfile".to_vec());
-
-        SagaStep::compensate(&step, &ctx, input)?;
-
-        assert_eq!(
-            manifest_writer.lockfile_restored(),
-            Some(b"original-lockfile".to_vec()),
-        );
-        assert!(!manifest_writer.lockfile_removed());
-
-        Ok(())
-    }
-
-    #[test]
-    fn update_lockfile_compensate_removes_when_no_backup() -> anyhow::Result<()> {
-        let manifest_writer = Arc::new(MockManifestWriter::new());
-        let ctx = make_test_context(
-            Arc::new(MockGitProvider::new()),
-            Arc::clone(&manifest_writer),
-            Arc::new(MockChangesetReader::new()),
-            Arc::new(MockReleaseStateIO::new()),
-        );
-
-        let step: UpdateLockfileStep<
-            MockGitProvider,
-            MockManifestWriter,
-            MockChangesetReader,
-            MockReleaseStateIO,
-            MockChangelogWriter,
-        > = UpdateLockfileStep::new();
-        let mut input = make_test_data();
-        input.lockfile_path = Some(PathBuf::from("/mock/project/Cargo.lock"));
-
-        SagaStep::compensate(&step, &ctx, input)?;
-
-        assert!(manifest_writer.lockfile_removed());
-        assert!(manifest_writer.lockfile_restored().is_none());
-
-        Ok(())
-    }
-
-    #[test]
-    fn update_lockfile_compensate_noop_when_nothing_to_restore() -> anyhow::Result<()> {
-        let manifest_writer = Arc::new(MockManifestWriter::new());
-        let ctx = make_test_context(
-            Arc::new(MockGitProvider::new()),
-            Arc::clone(&manifest_writer),
-            Arc::new(MockChangesetReader::new()),
-            Arc::new(MockReleaseStateIO::new()),
-        );
-
-        let step: UpdateLockfileStep<
-            MockGitProvider,
-            MockManifestWriter,
-            MockChangesetReader,
-            MockReleaseStateIO,
-            MockChangelogWriter,
-        > = UpdateLockfileStep::new();
-        let input = make_test_data();
-
-        SagaStep::compensate(&step, &ctx, input)?;
-
-        assert!(!manifest_writer.lockfile_removed());
-        assert!(manifest_writer.lockfile_restored().is_none());
 
         Ok(())
     }
@@ -2875,8 +2749,6 @@ mod tests {
         use changeset_core::{ChangeCategory, Changeset, PackageRelease};
         use changeset_saga::SagaBuilder;
 
-        use crate::operations::release::steps::ChangesetFileState;
-
         use super::*;
 
         fn make_test_changeset(name: &str) -> Changeset {
@@ -3015,78 +2887,6 @@ mod tests {
         }
 
         #[test]
-        fn rollback_restores_deleted_changesets_on_failure() {
-            let git_provider = Arc::new(MockGitProvider::new());
-            let manifest_writer = Arc::new(MockManifestWriter::new());
-            let changeset_path = PathBuf::from("/mock/project/.changeset/changesets/fix.md");
-            let original_changeset = make_test_changeset("pkg-a");
-
-            let changeset_rw = Arc::new(
-                MockChangesetReader::new()
-                    .with_changeset(changeset_path.clone(), original_changeset.clone()),
-            );
-
-            git_provider.set_fail_on_commit(true);
-
-            let ctx = make_test_context(
-                Arc::clone(&git_provider),
-                Arc::clone(&manifest_writer),
-                Arc::clone(&changeset_rw),
-                Arc::new(MockReleaseStateIO::new()),
-            );
-
-            type WriteManifests = WriteManifestVersionsStep<
-                MockGitProvider,
-                MockManifestWriter,
-                MockChangesetReader,
-                MockReleaseStateIO,
-                MockChangelogWriter,
-            >;
-            type DeleteChangesets = DeleteChangesetFilesStep<
-                MockGitProvider,
-                MockManifestWriter,
-                MockChangesetReader,
-                MockReleaseStateIO,
-                MockChangelogWriter,
-            >;
-            type Stage = StageFilesStep<
-                MockGitProvider,
-                MockManifestWriter,
-                MockChangesetReader,
-                MockReleaseStateIO,
-                MockChangelogWriter,
-            >;
-            type Commit = CreateCommitStep<
-                MockGitProvider,
-                MockManifestWriter,
-                MockChangesetReader,
-                MockReleaseStateIO,
-                MockChangelogWriter,
-            >;
-
-            let saga = SagaBuilder::new()
-                .first_step(WriteManifests::new())
-                .then(DeleteChangesets::new())
-                .then(Stage::new())
-                .then(Commit::new("Release {new-version}".to_string(), false))
-                .build();
-
-            let input = make_test_data();
-
-            let result = saga.execute(&ctx, input);
-            assert!(result.is_err(), "saga should fail on commit");
-
-            let restored = changeset_rw.read_changeset(&changeset_path);
-            assert!(
-                restored.is_ok(),
-                "changeset file should be restored after rollback"
-            );
-            let restored = restored.expect("changeset should exist");
-            assert_eq!(restored.summary(), original_changeset.summary());
-            assert_eq!(restored.category(), original_changeset.category());
-        }
-
-        #[test]
         fn remove_workspace_version_compensation_restores_conversion_version() {
             let git_provider = Arc::new(MockGitProvider::new());
             let manifest_writer = Arc::new(
@@ -3203,11 +3003,10 @@ mod tests {
 
             let mut input = make_test_data();
             input.classification.is_graduating = true;
-            input.consumed_files_cleared = vec![ChangesetFileState {
-                path: changeset_path.clone(),
-                original_consumed_status: Some("1.0.1-alpha.1".to_string()),
-                backup: None,
-            }];
+            input.consumed_changesets = vec![
+                FileSnapshot::capture(changeset_rw.as_ref(), changeset_path.clone())
+                    .expect("snapshot consumed changeset"),
+            ];
 
             let result = saga.execute(&ctx, input);
             assert!(result.is_err(), "saga should fail on commit");
@@ -3278,11 +3077,10 @@ mod tests {
 
             let mut input = make_test_data();
             input.classification.is_prerelease_release = true;
-            input.changeset_files = vec![ChangesetFileState {
-                path: changeset_path.clone(),
-                original_consumed_status: None,
-                backup: None,
-            }];
+            input.changeset_files = vec![
+                FileSnapshot::capture(changeset_rw.as_ref(), changeset_path.clone())
+                    .expect("snapshot changeset"),
+            ];
 
             let result = saga.execute(&ctx, input);
             assert!(result.is_err(), "saga should fail on commit");
@@ -3293,95 +3091,5 @@ mod tests {
                 "consumed status should be cleared after rollback (was not consumed before)"
             );
         }
-    }
-
-    #[test]
-    fn clear_changesets_consumed_compensate_restores_consumed_status() -> anyhow::Result<()> {
-        let changeset_path = PathBuf::from(".changeset/some-changeset.md");
-        let changeset = changeset_core::Changeset::new(
-            "test change".to_string(),
-            vec![],
-            changeset_core::ChangeCategory::Fixed,
-        );
-        let changeset_rw = Arc::new(MockChangesetReader::new().with_consumed_changeset(
-            changeset_path.clone(),
-            changeset,
-            "1.0.0-alpha.1".to_string(),
-        ));
-        let ctx = make_test_context(
-            Arc::new(MockGitProvider::new()),
-            Arc::new(MockManifestWriter::new()),
-            Arc::clone(&changeset_rw),
-            Arc::new(MockReleaseStateIO::new()),
-        );
-
-        let step: ClearChangesetsConsumedStep<
-            MockGitProvider,
-            MockManifestWriter,
-            MockChangesetReader,
-            MockReleaseStateIO,
-            MockChangelogWriter,
-        > = ClearChangesetsConsumedStep::new();
-        let mut input = make_test_data();
-        input.consumed_files_cleared =
-            vec![crate::operations::release::types::ChangesetFileState {
-                path: changeset_path.clone(),
-                original_consumed_status: Some("1.0.0-alpha.1".to_string()),
-                backup: None,
-            }];
-
-        SagaStep::compensate(&step, &ctx, input)?;
-
-        assert_eq!(
-            changeset_rw.get_consumed_status(&changeset_path),
-            Some("1.0.0-alpha.1".to_string()),
-            "consumed status should be restored to the original version string"
-        );
-
-        Ok(())
-    }
-
-    #[test]
-    fn clear_changesets_consumed_compensate_skips_files_without_original_status()
-    -> anyhow::Result<()> {
-        let changeset_path = PathBuf::from(".changeset/some-changeset.md");
-        let changeset = changeset_core::Changeset::new(
-            "test change".to_string(),
-            vec![],
-            changeset_core::ChangeCategory::Fixed,
-        );
-        let changeset_rw =
-            Arc::new(MockChangesetReader::new().with_changeset(changeset_path.clone(), changeset));
-        let ctx = make_test_context(
-            Arc::new(MockGitProvider::new()),
-            Arc::new(MockManifestWriter::new()),
-            Arc::clone(&changeset_rw),
-            Arc::new(MockReleaseStateIO::new()),
-        );
-
-        let step: ClearChangesetsConsumedStep<
-            MockGitProvider,
-            MockManifestWriter,
-            MockChangesetReader,
-            MockReleaseStateIO,
-            MockChangelogWriter,
-        > = ClearChangesetsConsumedStep::new();
-        let mut input = make_test_data();
-        input.consumed_files_cleared =
-            vec![crate::operations::release::types::ChangesetFileState {
-                path: changeset_path.clone(),
-                original_consumed_status: None,
-                backup: None,
-            }];
-
-        SagaStep::compensate(&step, &ctx, input)?;
-
-        assert_eq!(
-            changeset_rw.get_consumed_status(&changeset_path),
-            None,
-            "consumed status should remain absent when original was absent"
-        );
-
-        Ok(())
     }
 }

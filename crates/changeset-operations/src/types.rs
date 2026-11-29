@@ -54,3 +54,12 @@ impl PackageReleaseConfig {
         self.graduate_zero = true;
     }
 }
+
+/// Content of a file captured so it can later be put back exactly as it was.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FileContent {
+    /// The file did not exist; restoring it removes the file.
+    Absent,
+    /// The file existed with exactly these bytes.
+    Present(Vec<u8>),
+}

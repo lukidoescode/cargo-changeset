@@ -1,7 +1,5 @@
 use changeset_project::{GraduationState, PrereleaseState};
 
-pub(crate) use super::types::ChangesetFileState;
-
 #[derive(Debug, Clone)]
 pub(crate) struct PrereleaseStateUpdate {
     pub(crate) original: Option<PrereleaseState>,

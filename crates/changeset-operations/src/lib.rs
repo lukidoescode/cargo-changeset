@@ -13,6 +13,7 @@ pub mod verification;
 pub mod mocks;
 
 pub use error::{
-    CompensationFailure, ManifestRestoreFailure, OperationError, Result, parse_prerelease_tag,
+    CompensationFailure, FileRestoreFailure, OperationError, Result, parse_prerelease_tag,
 };
 pub use loaded_project::LoadedProject;
+pub use types::FileContent;

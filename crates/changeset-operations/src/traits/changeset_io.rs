@@ -57,17 +57,6 @@ pub trait ChangesetWriter: Send + Sync {
     /// Returns an error if the changeset cannot be serialized or written.
     fn write_changeset(&self, changeset_dir: &Path, changeset: &Changeset) -> Result<PathBuf>;
 
-    /// Writes a changeset to a specific file path.
-    ///
-    /// Unlike `write_changeset`, this method writes to the exact path specified
-    /// rather than generating a new unique filename. This is used for saga
-    /// compensation to restore deleted changeset files.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the changeset cannot be serialized or written.
-    fn restore_changeset(&self, path: &Path, changeset: &Changeset) -> Result<()>;
-
     #[must_use]
     fn filename_exists(&self, changeset_dir: &Path, filename: &str) -> bool;
 
@@ -85,17 +74,4 @@ pub trait ChangesetWriter: Send + Sync {
     ///
     /// Returns an error if changesets cannot be read, parsed, or written.
     fn clear_consumed_for_prerelease(&self, changeset_dir: &Path, paths: &[&Path]) -> Result<()>;
-
-    /// Writes back a previously stored consumed-for-prerelease version string verbatim,
-    /// without parsing it. Used during saga compensation to restore the original state.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if changesets cannot be read, parsed, or written.
-    fn restore_consumed_for_prerelease(
-        &self,
-        changeset_dir: &Path,
-        paths: &[&Path],
-        version: &str,
-    ) -> Result<()>;
 }

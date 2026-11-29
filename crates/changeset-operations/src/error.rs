@@ -14,12 +14,12 @@ pub struct CompensationFailure {
     pub error: Box<OperationError>,
 }
 
-/// A manifest that could not be restored to its snapshot during rollback.
+/// A file that could not be restored to its snapshot during rollback.
 #[derive(Debug)]
-pub struct ManifestRestoreFailure {
-    /// Path of the manifest that was left modified.
-    pub manifest_path: PathBuf,
-    /// The error that occurred while restoring the manifest.
+pub struct FileRestoreFailure {
+    /// Path of the file that was left modified.
+    pub path: PathBuf,
+    /// The error that occurred while restoring the file.
     pub error: Box<OperationError>,
 }
 
@@ -138,6 +138,20 @@ pub enum OperationError {
     #[error("invalid changeset path '{path}': {reason}")]
     InvalidChangesetPath { path: PathBuf, reason: &'static str },
 
+    #[error("failed to snapshot file '{}'", path.display())]
+    FileSnapshotRead {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+
+    #[error("failed to restore file '{}'", path.display())]
+    FileSnapshotRestore {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+
     #[error("failed to read release state file '{path}'")]
     ReleaseStateRead {
         path: PathBuf,
@@ -169,19 +183,17 @@ pub enum OperationError {
     #[error("release validation failed")]
     ValidationFailed(#[from] crate::operations::ValidationErrors),
 
-    #[error("failed to restore manifest(s): {}", join_manifest_paths(failures))]
-    ManifestRestoreFailed {
-        failures: Vec<ManifestRestoreFailure>,
-    },
+    #[error("failed to restore file(s): {}", join_restore_failure_paths(failures))]
+    FileRestoreFailed { failures: Vec<FileRestoreFailure> },
 
     #[error(
         "converting inherited versions failed and manifest(s) could not be restored: {}",
-        join_manifest_paths(restore_failures)
+        join_restore_failure_paths(restore_failures)
     )]
     InheritedVersionConversionRollbackFailed {
         #[source]
         source: Box<OperationError>,
-        restore_failures: Vec<ManifestRestoreFailure>,
+        restore_failures: Vec<FileRestoreFailure>,
     },
 
     #[error("failed to delete {} tag(s) during compensation: {}", failed_tags.len(), failed_tags.join(", "))]
@@ -230,20 +242,6 @@ pub enum OperationError {
         tag: String,
         #[source]
         source: changeset_core::PrereleaseSpecParseError,
-    },
-
-    #[error("failed to read lockfile '{}'", path.display())]
-    LockfileRead {
-        path: PathBuf,
-        #[source]
-        source: std::io::Error,
-    },
-
-    #[error("failed to write lockfile '{}'", path.display())]
-    LockfileWrite {
-        path: PathBuf,
-        #[source]
-        source: std::io::Error,
     },
 
     #[error("lockfile generation failed in '{}'", path.display())]
@@ -320,10 +318,10 @@ pub fn parse_prerelease_tag(tag: &str) -> Result<changeset_core::PrereleaseSpec>
         })
 }
 
-fn join_manifest_paths(failures: &[ManifestRestoreFailure]) -> String {
+fn join_restore_failure_paths(failures: &[FileRestoreFailure]) -> String {
     failures
         .iter()
-        .map(|failure| failure.manifest_path.display().to_string())
+        .map(|failure| failure.path.display().to_string())
         .collect::<Vec<_>>()
         .join(", ")
 }
@@ -404,12 +402,12 @@ mod tests {
     }
 
     #[test]
-    fn manifest_restore_failed_error_lists_every_manifest_path() {
-        let failure = |path: &str| ManifestRestoreFailure {
-            manifest_path: PathBuf::from(path),
+    fn file_restore_failed_error_lists_every_file_path() {
+        let failure = |path: &str| FileRestoreFailure {
+            path: PathBuf::from(path),
             error: Box::new(OperationError::Cancelled),
         };
-        let err = OperationError::ManifestRestoreFailed {
+        let err = OperationError::FileRestoreFailed {
             failures: vec![failure("/ws/a/Cargo.toml"), failure("/ws/b/Cargo.toml")],
         };
 

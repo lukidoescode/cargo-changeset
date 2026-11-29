@@ -6,10 +6,13 @@ use gset::Getset;
 use indexmap::IndexMap;
 use semver::Version;
 
+use super::file_snapshot::FileSnapshot;
 use super::steps::{GraduationStateUpdate, PrereleaseStateUpdate};
-use super::types::{ChangelogFileState, ChangesetFileState, GitOptions, ReleaseClassification};
+use super::types::{ChangelogFileState, GitOptions, ReleaseClassification};
 use super::{ChangelogUpdate, CommitResult, GitOperationResult, TagResult};
 use crate::types::PackageVersion;
+
+pub(super) const CARGO_LOCKFILE_FILENAME: &str = "Cargo.lock";
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SagaReleaseOptions {
@@ -68,8 +71,7 @@ pub(super) struct VersionTrackingWriteRecord {
 #[derive(Debug, Clone)]
 pub(super) struct InheritingPackage {
     pub(super) name: String,
-    pub(super) manifest_path: PathBuf,
-    pub(super) original_content: Vec<u8>,
+    pub(super) manifest_snapshot: FileSnapshot,
 }
 
 #[derive(Debug, Clone)]
@@ -103,12 +105,13 @@ pub struct ReleaseSagaData {
     #[getset(get, vis = "pub(super)")]
     graduation_state_update: Option<GraduationStateUpdate>,
 
-    pub(super) changeset_files: Vec<ChangesetFileState>,
+    pub(super) changeset_files: Vec<FileSnapshot>,
+    pub(super) consumed_changesets: Vec<FileSnapshot>,
 
     pub(super) manifest_updates: Vec<ManifestUpdate>,
     pub(super) dependency_updates: Vec<DependencyUpdate>,
 
-    pub(super) lockfile_backup: Option<Vec<u8>>,
+    pub(super) lockfile_snapshot: Option<FileSnapshot>,
     pub(super) lockfile_path: Option<PathBuf>,
 
     pub(super) staged_files: Vec<PathBuf>,
@@ -120,7 +123,6 @@ pub struct ReleaseSagaData {
 
     pub(super) changesets_deleted: Vec<PathBuf>,
     pub(super) consumed_state: ChangesetConsumedState,
-    pub(super) consumed_files_cleared: Vec<ChangesetFileState>,
 
     #[getset(get, vis = "pub(super)")]
     changelog_backups: Vec<ChangelogFileState>,
@@ -137,24 +139,15 @@ impl ReleaseSagaData {
         planned_releases: Vec<PackageVersion>,
         package_paths: IndexMap<String, PathBuf>,
         changelog_updates: Vec<ChangelogUpdate>,
-        changeset_files: Vec<PathBuf>,
+        changeset_files: Vec<FileSnapshot>,
     ) -> Self {
-        let changeset_file_states = changeset_files
-            .into_iter()
-            .map(|path| ChangesetFileState {
-                path,
-                original_consumed_status: None,
-                backup: None,
-            })
-            .collect();
-
         Self {
             changeset_dir,
             root_manifest_path,
             planned_releases,
             package_paths,
             changelog_updates,
-            changeset_files: changeset_file_states,
+            changeset_files,
             ..Default::default()
         }
     }
@@ -170,6 +163,16 @@ impl ReleaseSagaData {
         conversion: Option<WorkspaceVersionConversion>,
     ) -> Self {
         self.workspace_version_conversion = conversion;
+        self
+    }
+
+    pub fn with_consumed_changesets(mut self, consumed_changesets: Vec<FileSnapshot>) -> Self {
+        self.consumed_changesets = consumed_changesets;
+        self
+    }
+
+    pub fn with_lockfile_snapshot(mut self, lockfile_snapshot: Option<FileSnapshot>) -> Self {
+        self.lockfile_snapshot = lockfile_snapshot;
         self
     }
 

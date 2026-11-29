@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use changeset_core::{Changeset, PackageInfo, PrereleaseSpec};
+use changeset_core::{PackageInfo, PrereleaseSpec};
 use changeset_project::GraduationState;
 use gset::Getset;
 use indexmap::IndexMap;
@@ -371,13 +371,6 @@ pub(crate) struct ChangelogFileState {
     pub(crate) path: PathBuf,
     pub(crate) original_content: Option<String>,
     pub(crate) file_existed: bool,
-}
-
-#[derive(Debug, Clone)]
-pub(crate) struct ChangesetFileState {
-    pub(crate) path: PathBuf,
-    pub(crate) original_consumed_status: Option<String>,
-    pub(crate) backup: Option<Changeset>,
 }
 
 pub(super) struct ReleasePlan {
