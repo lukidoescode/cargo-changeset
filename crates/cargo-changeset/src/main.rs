@@ -49,7 +49,7 @@ fn main() -> ExitCode {
     let start_path = match resolve_start_path(cli.path) {
         Ok(path) => path,
         Err(e) => {
-            output::error_format::print_error(&e);
+            output::error_format::print_error(&e, &output::StdoutCliWriter);
             return ExitCode::FAILURE;
         }
     };
@@ -58,7 +58,7 @@ fn main() -> ExitCode {
 
     if let Err(e) = result {
         if !exec_result.quiet {
-            output::error_format::print_error(&e);
+            output::error_format::print_error(&e, &output::StdoutCliWriter);
         }
         return ExitCode::FAILURE;
     }
