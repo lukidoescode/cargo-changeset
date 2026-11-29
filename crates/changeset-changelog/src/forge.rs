@@ -2,6 +2,7 @@ use std::fmt::Debug;
 
 use url::Url;
 
+use crate::comparison::ComparisonUrlFormatter;
 use crate::error::ChangelogError;
 
 pub(crate) trait ForgeStrategy: Send + Sync + Debug {
@@ -122,6 +123,12 @@ impl PartialEq for RepositoryInfo {
 }
 
 impl Eq for RepositoryInfo {}
+
+impl ComparisonUrlFormatter for RepositoryInfo {
+    fn format_comparison_url(&self, base_tag: &str, target_tag: &str) -> Option<String> {
+        self.comparison_url(base_tag, target_tag)
+    }
+}
 
 #[derive(Debug)]
 pub(crate) struct GitHub;

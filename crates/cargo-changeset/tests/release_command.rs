@@ -991,3 +991,36 @@ fn release_comparison_links_use_configured_crate_prefixed_tags() {
         "expected tag my-crate@v1.0.1, got:\n{tag_list}"
     );
 }
+
+#[test]
+fn release_comparison_links_honor_configured_template() {
+    let workspace = WorkspaceBuilder::single_package("my-crate", "1.0.0")
+        .with_git()
+        .with_changeset_dir()
+        .build();
+    append_to_cargo_toml(
+        &workspace,
+        "\n[package.metadata.changeset]\ntag-format = \"crate-prefixed\"\ncomparison-links-template = \"https://git.example.com/{repository}/compare/{base}..{target}\"\n",
+    );
+    add_git_remote(&workspace, "origin", "https://git.example.com/team/project");
+    write_changeset(&workspace, "fix.md", "my-crate", "patch", "Fix a bug");
+    git_add_and_commit(
+        &workspace,
+        "Configure comparison links template and add changeset",
+    );
+
+    assert_cmd::cargo::cargo_bin_cmd!("cargo-changeset")
+        .arg("release")
+        .current_dir(workspace.path())
+        .assert()
+        .success();
+
+    let changelog = fs::read_to_string(workspace.path().join("CHANGELOG.md"))
+        .expect("failed to read CHANGELOG.md");
+    assert!(
+        changelog.contains(
+            "[1.0.1]: https://git.example.com/team/project/compare/my-crate@v1.0.0..my-crate@v1.0.1"
+        ),
+        "expected templated comparison link, got:\n{changelog}"
+    );
+}

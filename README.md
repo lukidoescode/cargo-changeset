@@ -365,7 +365,7 @@ none-bump-behavior = "promote-to-patch"
 | `none-bump-promote-message-template` | string | `"Internal architectural changes"` | Changelog message when `none` bumps are promoted to `patch` |
 | `commit-title-template` | string | `"{new-version}"` | Template for the release commit title |
 | `changes-in-body` | bool | `true` | Include version transitions in the commit body |
-| `comparison-links-template` | string | _(auto-detected)_ | Custom URL template with `{repository}`, `{base}`, `{target}` placeholders |
+| `comparison-links-template` | string | _(auto-detected)_ | Custom comparison URL template. `{repository}` is `<owner>/<repo>` from the `origin` remote, `{base}` and `{target}` are the release tags; overrides forge detection and also works for self-hosted hosts; ignored when `comparison-links = "disabled"` |
 | `dependency-bump-changelog-template` | string | ``"Updated dependency `{dependency}` to v{version}"`` | Template for auto-generated dependency bump changelog entries |
 | `ignored-files` | array | `[]` | Glob patterns for files to ignore in change detection |
 

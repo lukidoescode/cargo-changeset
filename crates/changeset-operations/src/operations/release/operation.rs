@@ -104,17 +104,24 @@ where
     ) -> Result<Vec<ChangelogUpdate>> {
         let today = Local::now().date_naive();
         let project_root = context.project.root();
-        let repo_info = super::loading::resolve_repo_info(
+        let changelog_config = context.root_config.changelog_config();
+        let comparison_urls = super::loading::resolve_repo_info(
             self.git_provider.as_ref(),
             project_root,
-            context.root_config.changelog_config(),
-        )?;
+            changelog_config,
+        )?
+        .map(|repo_info| {
+            super::loading::comparison_url_formatter(
+                repo_info,
+                changelog_config.comparison_links_template(),
+            )
+        });
         let ctx = super::changelog_strategy::ChangelogGenerateContext {
             project_root,
             aggregator,
             planned_releases,
             package_lookup,
-            repo_info: repo_info.as_ref(),
+            comparison_urls: comparison_urls.as_deref(),
             tag_namer: context.tag_namer,
             today,
             changelog_writer: self.changelog_writer.as_ref(),

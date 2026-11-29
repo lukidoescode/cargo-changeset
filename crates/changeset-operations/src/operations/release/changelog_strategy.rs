@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use changeset_changelog::{ChangelogLocation, RepositoryInfo};
+use changeset_changelog::{ChangelogLocation, ComparisonUrlFormatter};
 use changeset_core::PackageInfo;
 use chrono::NaiveDate;
 use indexmap::IndexMap;
@@ -32,7 +32,7 @@ pub(super) struct ChangelogGenerateContext<'a> {
     pub(super) aggregator: &'a ChangesetAggregator,
     pub(super) planned_releases: &'a [PackageVersion],
     pub(super) package_lookup: &'a IndexMap<String, PackageInfo>,
-    pub(super) repo_info: Option<&'a RepositoryInfo>,
+    pub(super) comparison_urls: Option<&'a dyn ComparisonUrlFormatter>,
     pub(super) tag_namer: &'a dyn ReleaseTagNamer,
     pub(super) today: NaiveDate,
     pub(super) changelog_writer: &'a dyn ChangelogWriter,
@@ -172,7 +172,8 @@ fn comparison_url(ctx: &ChangelogGenerateContext<'_>, release: &PackageVersion) 
     let target_tag = ctx
         .tag_namer
         .tag_name(release.name(), release.new_version());
-    ctx.repo_info?.comparison_url(&base_tag, &target_tag)
+    ctx.comparison_urls?
+        .format_comparison_url(&base_tag, &target_tag)
 }
 
 fn anchor_release(planned_releases: &[PackageVersion]) -> Option<&PackageVersion> {
@@ -266,7 +267,7 @@ mod tests {
                 aggregator: &aggregator,
                 planned_releases: &releases,
                 package_lookup: &lookup,
-                repo_info: None,
+                comparison_urls: None,
                 tag_namer: &VersionOnlyTagNamer,
                 today: chrono::NaiveDate::from_ymd_opt(2025, 1, 1).expect("valid date"),
                 changelog_writer: &writer,
@@ -366,7 +367,7 @@ mod tests {
                 aggregator: &aggregator,
                 planned_releases: &releases,
                 package_lookup: &lookup,
-                repo_info: None,
+                comparison_urls: None,
                 tag_namer: &VersionOnlyTagNamer,
                 today: chrono::NaiveDate::from_ymd_opt(2025, 1, 1).expect("valid date"),
                 changelog_writer: &writer,
@@ -392,7 +393,7 @@ mod tests {
                 aggregator: &aggregator,
                 planned_releases: &releases,
                 package_lookup: &lookup,
-                repo_info: None,
+                comparison_urls: None,
                 tag_namer: &VersionOnlyTagNamer,
                 today: chrono::NaiveDate::from_ymd_opt(2025, 1, 1).expect("valid date"),
                 changelog_writer: &writer,
@@ -466,6 +467,7 @@ mod tests {
 
     mod comparison_link_tests {
         use super::*;
+        use changeset_changelog::{RepositoryInfo, TemplateComparisonUrl};
 
         fn today() -> NaiveDate {
             NaiveDate::from_ymd_opt(2025, 1, 1).expect("valid date")
@@ -505,7 +507,7 @@ mod tests {
                 aggregator: &aggregator,
                 planned_releases: &releases,
                 package_lookup: &lookup,
-                repo_info: Some(&repo_info),
+                comparison_urls: Some(&repo_info),
                 tag_namer: &CratePrefixedTagNamer,
                 today: today(),
                 changelog_writer: &writer,
@@ -538,7 +540,7 @@ mod tests {
                 aggregator: &aggregator,
                 planned_releases: &releases,
                 package_lookup: &lookup,
-                repo_info: Some(&repo_info),
+                comparison_urls: Some(&repo_info),
                 tag_namer: &CratePrefixedTagNamer,
                 today: today(),
                 changelog_writer: &writer,
@@ -572,7 +574,7 @@ mod tests {
                 aggregator: &aggregator,
                 planned_releases: &releases,
                 package_lookup: &lookup,
-                repo_info: Some(&repo_info),
+                comparison_urls: Some(&repo_info),
                 tag_namer: &CratePrefixedTagNamer,
                 today: today(),
                 changelog_writer: &writer,
@@ -597,6 +599,40 @@ mod tests {
         }
 
         #[test]
+        fn per_package_strategy_links_use_template_with_release_tags() -> anyhow::Result<()> {
+            let writer = MockChangelogWriter::new();
+            let releases = vec![make_release("crate-a", "1.0.0", "1.0.1")];
+            let aggregator = aggregator_for(&["crate-a"]);
+            let lookup = lookup_for(&releases);
+            let repo_info = RepositoryInfo::from_url("https://git.example.com/team/project")?;
+            let template = TemplateComparisonUrl::for_repository(
+                "https://git.example.com/{repository}/compare/{base}..{target}",
+                &repo_info,
+            );
+            let ctx = ChangelogGenerateContext {
+                project_root: Path::new("/project"),
+                aggregator: &aggregator,
+                planned_releases: &releases,
+                package_lookup: &lookup,
+                comparison_urls: Some(&template),
+                tag_namer: &CratePrefixedTagNamer,
+                today: today(),
+                changelog_writer: &writer,
+            };
+
+            PerPackageChangelogStrategy.generate_updates(&ctx)?;
+
+            assert_eq!(
+                writer.written_comparison_urls(),
+                vec![Some(
+                    "https://git.example.com/team/project/compare/crate-a@v1.0.0..crate-a@v1.0.1"
+                        .to_string()
+                )]
+            );
+            Ok(())
+        }
+
+        #[test]
         fn strategies_write_no_link_without_repository_info() -> anyhow::Result<()> {
             let releases = vec![make_release("crate-a", "1.0.0", "1.0.1")];
             let aggregator = aggregator_for(&["crate-a"]);
@@ -609,7 +645,7 @@ mod tests {
                     aggregator: &aggregator,
                     planned_releases: &releases,
                     package_lookup: &lookup,
-                    repo_info: None,
+                    comparison_urls: None,
                     tag_namer: &CratePrefixedTagNamer,
                     today: today(),
                     changelog_writer: &writer,

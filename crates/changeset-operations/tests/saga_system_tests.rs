@@ -1391,3 +1391,65 @@ fn system_test_per_package_comparison_links_match_created_tags_in_workspace() {
         );
     }
 }
+
+#[test]
+fn system_test_comparison_links_use_configured_template() {
+    let dir = create_single_package_project();
+    append_to_manifest(
+        &dir.path().join("Cargo.toml"),
+        "\n[package.metadata.changeset]\ntag-format = \"crate-prefixed\"\ncomparison-links-template = \"https://git.example.com/{repository}/compare/{base}..{target}\"\n",
+    );
+    init_git_repo(&dir);
+    add_git_remote(&dir, "origin", "https://git.example.com/team/project");
+    git_add_all(&dir);
+    git_commit(&dir, "Initial commit");
+
+    write_changeset(&dir, "fix.md", "my-crate", "patch", "Fix a bug");
+    git_add_all(&dir);
+    git_commit(&dir, "Add changeset");
+
+    let result = run_release_with_git(&dir, false, false, false).expect("release should succeed");
+    assert!(
+        matches!(result, ReleaseOutcome::Executed(_)),
+        "expected Executed outcome"
+    );
+
+    let changelog =
+        fs::read_to_string(dir.path().join("CHANGELOG.md")).expect("read root changelog");
+    assert!(
+        changelog.contains(
+            "[1.0.1]: https://git.example.com/team/project/compare/my-crate@v1.0.0..my-crate@v1.0.1"
+        ),
+        "expected templated comparison link, got:\n{changelog}"
+    );
+}
+
+#[test]
+fn system_test_comparison_links_disabled_ignores_template() {
+    let dir = create_single_package_project();
+    append_to_manifest(
+        &dir.path().join("Cargo.toml"),
+        "\n[package.metadata.changeset]\ntag-format = \"crate-prefixed\"\ncomparison-links = \"disabled\"\ncomparison-links-template = \"https://git.example.com/{repository}/compare/{base}..{target}\"\n",
+    );
+    init_git_repo(&dir);
+    add_git_remote(&dir, "origin", "https://git.example.com/team/project");
+    git_add_all(&dir);
+    git_commit(&dir, "Initial commit");
+
+    write_changeset(&dir, "fix.md", "my-crate", "patch", "Fix a bug");
+    git_add_all(&dir);
+    git_commit(&dir, "Add changeset");
+
+    let result = run_release_with_git(&dir, false, false, false).expect("release should succeed");
+    assert!(
+        matches!(result, ReleaseOutcome::Executed(_)),
+        "expected Executed outcome"
+    );
+
+    let changelog =
+        fs::read_to_string(dir.path().join("CHANGELOG.md")).expect("read root changelog");
+    assert!(
+        !changelog.contains("[1.0.1]:"),
+        "expected no comparison link, got:\n{changelog}"
+    );
+}
