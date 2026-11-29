@@ -7,6 +7,7 @@ use gset::Getset;
 use indexmap::IndexMap;
 use semver::Version;
 
+use super::saga_data::WorkspaceVersionConversion;
 use crate::types::{PackageReleaseConfig, PackageVersion};
 
 #[derive(Default)]
@@ -240,6 +241,24 @@ impl GitOperationResult {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Getset)]
+pub struct InheritedVersionConversion {
+    #[getset(get, vis = "pub")]
+    workspace_version: Version,
+    #[getset(get, vis = "pub")]
+    packages: Vec<String>,
+}
+
+impl InheritedVersionConversion {
+    #[must_use]
+    pub fn new(workspace_version: Version, packages: Vec<String>) -> Self {
+        Self {
+            workspace_version,
+            packages,
+        }
+    }
+}
+
 #[must_use]
 #[derive(Debug, Clone, Getset)]
 pub struct ReleaseOutput {
@@ -253,6 +272,8 @@ pub struct ReleaseOutput {
     changelog_updates: Vec<ChangelogUpdate>,
     #[getset(get_as_ref, vis = "pub", ty = "Option<&GitOperationResult>")]
     git_result: Option<GitOperationResult>,
+    #[getset(get_as_ref, vis = "pub", ty = "Option<&InheritedVersionConversion>")]
+    inherited_version_conversion: Option<InheritedVersionConversion>,
 }
 
 impl ReleaseOutput {
@@ -269,6 +290,14 @@ impl ReleaseOutput {
             changesets_consumed,
             changelog_updates,
             git_result,
+            inherited_version_conversion: None,
+        }
+    }
+
+    pub fn with_inherited_version_conversion(self, conversion: InheritedVersionConversion) -> Self {
+        Self {
+            inherited_version_conversion: Some(conversion),
+            ..self
         }
     }
 
@@ -297,7 +326,7 @@ pub(crate) struct GitOptions {
 
 pub(super) enum PrepareResult {
     Ready(Box<ReleaseContext>),
-    EarlyReturn(ReleaseOutcome),
+    EarlyReturn(Box<ReleaseOutcome>),
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -318,6 +347,7 @@ pub(super) struct ReleaseContext {
     pub(super) classification: ReleaseClassification,
     pub(super) git_options: GitOptions,
     pub(super) inherited_packages: Vec<String>,
+    pub(super) workspace_version_conversion: Option<WorkspaceVersionConversion>,
     pub(super) additional_packages: Vec<PackageInfo>,
     pub(super) all_packages: Vec<PackageInfo>,
     pub(super) package_configs: HashMap<String, changeset_project::PackageChangesetConfig>,
@@ -408,5 +438,25 @@ mod tests {
             .expect("all fields have defaults");
 
         assert!(input.per_package_config().contains_key("crate-a"));
+    }
+
+    #[test]
+    fn release_output_has_no_inherited_version_conversion_by_default() {
+        let output = ReleaseOutput::new(vec![], vec![], vec![], vec![], None);
+
+        assert!(output.inherited_version_conversion().is_none());
+    }
+
+    #[test]
+    fn with_inherited_version_conversion_sets_conversion() {
+        let conversion = InheritedVersionConversion::new(
+            Version::new(1, 0, 0),
+            vec!["crate-a".to_string(), "crate-b".to_string()],
+        );
+
+        let output = ReleaseOutput::new(vec![], vec![], vec![], vec![], None)
+            .with_inherited_version_conversion(conversion.clone());
+
+        assert_eq!(output.inherited_version_conversion(), Some(&conversion));
     }
 }

@@ -416,6 +416,34 @@ fn inherited_version_conversion_keeps_workspace_resolvable() {
 }
 
 #[test]
+fn inherited_version_conversion_is_reported_in_dry_run() {
+    let dir = create_workspace_with_inherited_versions();
+    write_changeset(&dir, "fix.md", "crate-a", "patch", "Fix something");
+
+    let result = run_release(&dir, true, true).expect("release should succeed");
+
+    let ReleaseOutcome::DryRun(output) = result else {
+        panic!("expected DryRun outcome");
+    };
+
+    let conversion = output
+        .inherited_version_conversion()
+        .expect("dry run should report the inherited version conversion");
+    assert_eq!(conversion.workspace_version().to_string(), "1.0.0");
+    assert_eq!(
+        conversion.packages(),
+        &vec!["crate-a".to_string(), "crate-b".to_string()]
+    );
+
+    let unreleased_crate_content =
+        fs::read_to_string(dir.path().join("crates/crate-b/Cargo.toml")).expect("read crate-b");
+    assert!(
+        unreleased_crate_content.contains("version.workspace = true"),
+        "dry run should leave crate-b inheriting: {unreleased_crate_content}"
+    );
+}
+
+#[test]
 fn dry_run_skips_file_modifications() {
     let dir = create_single_package_project();
     write_changeset(&dir, "fix.md", "my-crate", "patch", "Fix a bug");

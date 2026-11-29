@@ -31,8 +31,8 @@ pub use manage::{
     PrereleaseDirectInput, PrereleaseDirectOperation, PrereleaseEvent, PrereleaseManageOperation,
 };
 pub use release::{
-    ChangelogUpdate, CommitResult, GitOperationResult, PackageVersion, ReleaseInput,
-    ReleaseInputBuilder, ReleaseOperation, ReleaseOutcome, ReleaseOutput, TagResult,
+    ChangelogUpdate, CommitResult, GitOperationResult, InheritedVersionConversion, PackageVersion,
+    ReleaseInput, ReleaseInputBuilder, ReleaseOperation, ReleaseOutcome, ReleaseOutput, TagResult,
 };
 pub use release::{
     PackageReleaseConfig, PackageReleaseConfigBuilder, ReleaseCliInput, ReleaseValidator,

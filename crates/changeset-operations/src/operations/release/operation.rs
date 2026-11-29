@@ -20,8 +20,8 @@ use super::saga_steps::{
     UpdateReleaseStateStep, WriteManifestVersionsStep, WriteVersionTrackingStep,
 };
 use super::types::{
-    ChangelogUpdate, GitOptions, PrepareResult, ReleaseClassification, ReleaseContext,
-    ReleaseInput, ReleaseOutcome, ReleaseOutput, ReleasePlan,
+    ChangelogUpdate, GitOptions, InheritedVersionConversion, PrepareResult, ReleaseClassification,
+    ReleaseContext, ReleaseInput, ReleaseOutcome, ReleaseOutput, ReleasePlan,
 };
 use super::validator::{ReleaseCliInput, ReleaseValidator};
 use crate::Result;
@@ -158,7 +158,7 @@ where
     pub fn execute(&self, start_path: &Path, input: &ReleaseInput) -> Result<ReleaseOutcome> {
         let context = match self.prepare_release_context(start_path, input)? {
             PrepareResult::Ready(ctx) => *ctx,
-            PrepareResult::EarlyReturn(outcome) => return Ok(outcome),
+            PrepareResult::EarlyReturn(outcome) => return Ok(*outcome),
         };
 
         let plan = self.plan_release(&context, input.dry_run())?;
@@ -233,7 +233,9 @@ where
             &per_package_config,
         ) {
             EarlyReturnDecision::NoChangesets => {
-                return Ok(PrepareResult::EarlyReturn(ReleaseOutcome::NoChangesets));
+                return Ok(PrepareResult::EarlyReturn(Box::new(
+                    ReleaseOutcome::NoChangesets,
+                )));
             }
             EarlyReturnDecision::ForceRequired => {
                 return Err(OperationError::NoChangesetsWithoutForce);
@@ -253,6 +255,8 @@ where
         self.validate_working_tree(project.root(), git_options.should_commit, input.dry_run())?;
         let inherited_packages =
             self.check_inherited_versions(project.packages(), input.convert_inherited())?;
+        let workspace_version_conversion =
+            collect_workspace_version_conversion(project.packages(), &inherited_packages);
 
         Ok(PrepareResult::Ready(Box::new(ReleaseContext {
             project,
@@ -269,6 +273,7 @@ where
             },
             git_options,
             inherited_packages,
+            workspace_version_conversion,
             additional_packages,
             all_packages,
             package_configs,
@@ -392,6 +397,10 @@ where
             changelog_updates,
             None,
         );
+        let output = match summarize_inherited_version_conversion(context) {
+            Some(conversion) => output.with_inherited_version_conversion(conversion),
+            None => output,
+        };
 
         Ok(ReleasePlan {
             output,
@@ -464,10 +473,7 @@ where
             classification: context.classification,
             git_options: context.git_options,
         })
-        .with_workspace_version_conversion(collect_workspace_version_conversion(
-            context.project.packages(),
-            &context.inherited_packages,
-        ))
+        .with_workspace_version_conversion(context.workspace_version_conversion.clone())
         .with_prerelease_state(context.prerelease_state.as_ref())
         .with_graduation_state(context.graduation_state.as_ref())
         .with_additional_packages(additional_package_manifests)
@@ -573,6 +579,20 @@ fn collect_workspace_version_conversion(
             .map(|pkg| pkg.path().join(CARGO_MANIFEST_FILENAME))
             .collect(),
     })
+}
+
+fn summarize_inherited_version_conversion(
+    context: &ReleaseContext,
+) -> Option<InheritedVersionConversion> {
+    context
+        .workspace_version_conversion
+        .as_ref()
+        .map(|conversion| {
+            InheritedVersionConversion::new(
+                conversion.workspace_version.clone(),
+                context.inherited_packages.clone(),
+            )
+        })
 }
 
 fn populate_dependency_update_entries(
@@ -1022,6 +1042,107 @@ mod tests {
             manifest_writer.workspace_version_removed(),
             "workspace version should be removed"
         );
+    }
+
+    fn make_inherited_workspace_operation() -> ReleaseOperation<
+        MockProjectProvider,
+        MockChangesetReader,
+        MockManifestWriter,
+        MockChangelogWriter,
+        MockGitProvider,
+        MockReleaseStateIO,
+    > {
+        let project_provider =
+            MockProjectProvider::workspace(vec![("crate-a", "1.0.0"), ("crate-b", "1.0.0")]);
+        let changeset = make_changeset("crate-a", BumpType::Patch, "Fix");
+        let changeset_reader = MockChangesetReader::new()
+            .with_changeset(PathBuf::from(".changeset/changesets/fix.md"), changeset);
+        let manifest_writer = MockManifestWriter::new().with_inherited(vec![
+            PathBuf::from("/mock/workspace/crates/crate-a/Cargo.toml"),
+            PathBuf::from("/mock/workspace/crates/crate-b/Cargo.toml"),
+        ]);
+        make_operation(project_provider, changeset_reader, manifest_writer)
+    }
+
+    fn expected_inherited_version_conversion() -> InheritedVersionConversion {
+        InheritedVersionConversion::new(
+            "1.0.0".parse().expect("valid version"),
+            vec!["crate-a".to_string(), "crate-b".to_string()],
+        )
+    }
+
+    #[test]
+    fn dry_run_reports_inherited_version_conversion() {
+        let operation = make_inherited_workspace_operation();
+        let input = ReleaseInputBuilder::default()
+            .dry_run(true)
+            .convert_inherited(true)
+            .build()
+            .expect("all fields have defaults");
+
+        let ReleaseOutcome::DryRun(output) = operation
+            .execute(Path::new("/any"), &input)
+            .expect("execute failed")
+        else {
+            panic!("expected DryRun outcome");
+        };
+
+        assert_eq!(
+            output.inherited_version_conversion(),
+            Some(&expected_inherited_version_conversion())
+        );
+    }
+
+    #[test]
+    fn executed_release_reports_inherited_version_conversion() {
+        let operation = make_inherited_workspace_operation();
+        let input = ReleaseInputBuilder::default()
+            .convert_inherited(true)
+            .no_commit(true)
+            .no_tags(true)
+            .keep_changesets(true)
+            .build()
+            .expect("all fields have defaults");
+
+        let ReleaseOutcome::Executed(output) = operation
+            .execute(Path::new("/any"), &input)
+            .expect("execute failed")
+        else {
+            panic!("expected Executed outcome");
+        };
+
+        assert_eq!(
+            output.inherited_version_conversion(),
+            Some(&expected_inherited_version_conversion())
+        );
+    }
+
+    #[test]
+    fn release_without_inherited_versions_reports_no_conversion() {
+        let project_provider =
+            MockProjectProvider::workspace(vec![("crate-a", "1.0.0"), ("crate-b", "1.0.0")]);
+        let changeset = make_changeset("crate-a", BumpType::Patch, "Fix");
+        let changeset_reader = MockChangesetReader::new()
+            .with_changeset(PathBuf::from(".changeset/changesets/fix.md"), changeset);
+        let operation = make_operation(
+            project_provider,
+            changeset_reader,
+            MockManifestWriter::new(),
+        );
+        let input = ReleaseInputBuilder::default()
+            .dry_run(true)
+            .convert_inherited(true)
+            .build()
+            .expect("all fields have defaults");
+
+        let ReleaseOutcome::DryRun(output) = operation
+            .execute(Path::new("/any"), &input)
+            .expect("execute failed")
+        else {
+            panic!("expected DryRun outcome");
+        };
+
+        assert!(output.inherited_version_conversion().is_none());
     }
 
     #[test]

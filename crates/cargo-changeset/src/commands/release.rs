@@ -4,8 +4,8 @@ use std::path::Path;
 use changeset_core::PrereleaseSpec;
 use changeset_operations::OperationError;
 use changeset_operations::operations::{
-    GitOperationResult, PackageReleaseConfig, ReleaseInputBuilder, ReleaseOperation,
-    ReleaseOutcome, ReleaseOutput,
+    GitOperationResult, InheritedVersionConversion, PackageReleaseConfig, ReleaseInputBuilder,
+    ReleaseOperation, ReleaseOutcome, ReleaseOutput,
 };
 use changeset_operations::providers::{
     FileSystemChangelogWriter, FileSystemChangesetIO, FileSystemManifestWriter,
@@ -174,6 +174,9 @@ fn print_outcome(outcome: &ReleaseOutcome, writer: &dyn CliWriter) {
 fn print_release_output(output: &ReleaseOutput, writer: &dyn CliWriter) {
     if output.planned_releases().is_empty() {
         writer.line("No packages to release.");
+        if let Some(conversion) = output.inherited_version_conversion() {
+            print_inherited_version_conversion(conversion, writer);
+        }
         return;
     }
 
@@ -201,6 +204,10 @@ fn print_release_output(output: &ReleaseOutput, writer: &dyn CliWriter) {
         }
     }
 
+    if let Some(conversion) = output.inherited_version_conversion() {
+        print_inherited_version_conversion(conversion, writer);
+    }
+
     if !output.changelog_updates().is_empty() {
         writer.blank();
         writer.heading("Changelogs updated:");
@@ -225,6 +232,21 @@ fn print_release_output(output: &ReleaseOutput, writer: &dyn CliWriter) {
             output.changesets_consumed().len()
         ));
     }
+}
+
+fn print_inherited_version_conversion(
+    conversion: &InheritedVersionConversion,
+    writer: &dyn CliWriter,
+) {
+    writer.blank();
+    writer.heading("Converting inherited versions to explicit:");
+    for name in conversion.packages() {
+        writer.list_item(name);
+    }
+    writer.line(&format!(
+        "Removing workspace.package.version ({}) from Cargo.toml",
+        conversion.workspace_version()
+    ));
 }
 
 fn print_git_result(git_result: &GitOperationResult, writer: &dyn CliWriter) {
@@ -259,8 +281,8 @@ mod tests {
 
     use changeset_core::BumpType;
     use changeset_operations::operations::{
-        ChangelogUpdate, CommitResult, GitOperationResult, PackageVersion, ReleaseOutcome,
-        ReleaseOutput, TagResult,
+        ChangelogUpdate, CommitResult, GitOperationResult, InheritedVersionConversion,
+        PackageVersion, ReleaseOutcome, ReleaseOutput, TagResult,
     };
     use semver::Version;
 
@@ -284,6 +306,13 @@ mod tests {
             vec![],
             vec![],
             None,
+        )
+    }
+
+    fn make_inherited_version_conversion() -> InheritedVersionConversion {
+        InheritedVersionConversion::new(
+            Version::parse("1.0.0").expect("valid semver"),
+            vec!["crate-a".to_string(), "crate-b".to_string()],
         )
     }
 
@@ -422,6 +451,83 @@ mod tests {
 
         let text = writer.stdout_text();
         assert!(text.contains("Consumed 2 changeset file(s)"));
+    }
+
+    #[test]
+    fn print_release_output_shows_inherited_version_conversion() {
+        let writer = BufferCliWriter::new();
+        let output = ReleaseOutput::new(
+            vec![make_package_version("crate-a", "1.0.0", "1.0.1", false)],
+            vec!["crate-b".to_string()],
+            vec![],
+            vec![ChangelogUpdate::new(
+                PathBuf::from("CHANGELOG.md"),
+                None,
+                Version::parse("1.0.1").expect("valid semver"),
+                false,
+            )],
+            None,
+        )
+        .with_inherited_version_conversion(make_inherited_version_conversion());
+
+        print_release_output(&output, &writer);
+
+        let text = writer.stdout_text();
+        assert!(
+            text.contains(
+                "Unchanged packages:\n  - crate-b\n\n\
+                 Converting inherited versions to explicit:\n  - crate-a\n  - crate-b\n\
+                 Removing workspace.package.version (1.0.0) from Cargo.toml\n\n\
+                 Changelogs updated:"
+            ),
+            "conversion section should sit between unchanged packages and changelogs, got:\n{text}"
+        );
+    }
+
+    #[test]
+    fn print_release_output_omits_conversion_section_without_conversion() {
+        let writer = BufferCliWriter::new();
+        let output = make_release_output_minimal();
+
+        print_release_output(&output, &writer);
+
+        let text = writer.stdout_text();
+        assert!(!text.contains("Converting inherited versions to explicit:"));
+        assert!(!text.contains("Removing workspace.package.version"));
+    }
+
+    #[test]
+    fn print_release_output_shows_conversion_when_no_packages_released() {
+        let writer = BufferCliWriter::new();
+        let output = ReleaseOutput::new(vec![], vec![], vec![], vec![], None)
+            .with_inherited_version_conversion(make_inherited_version_conversion());
+
+        print_release_output(&output, &writer);
+
+        let text = writer.stdout_text();
+        assert!(
+            text.contains(
+                "No packages to release.\n\n\
+                 Converting inherited versions to explicit:\n  - crate-a\n  - crate-b\n\
+                 Removing workspace.package.version (1.0.0) from Cargo.toml"
+            ),
+            "conversion section should follow the no-release notice, got:\n{text}"
+        );
+    }
+
+    #[test]
+    fn print_outcome_dry_run_shows_inherited_version_conversion() {
+        let writer = BufferCliWriter::new();
+        let output = make_release_output_minimal()
+            .with_inherited_version_conversion(make_inherited_version_conversion());
+
+        print_outcome(&ReleaseOutcome::DryRun(output), &writer);
+
+        let text = writer.stdout_text();
+        assert!(text.contains("Dry run - no changes will be made."));
+        assert!(text.contains("Converting inherited versions to explicit:"));
+        assert!(text.contains("  - crate-a\n  - crate-b"));
+        assert!(text.contains("Removing workspace.package.version (1.0.0) from Cargo.toml"));
     }
 
     #[test]

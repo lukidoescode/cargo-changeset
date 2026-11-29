@@ -16,7 +16,7 @@ pub use config_builder::ValidatedReleaseConfig;
 pub(crate) use dependency_expansion::expand_with_reverse_dependencies;
 pub use operation::ReleaseOperation;
 pub use types::{
-    ChangelogUpdate, CommitResult, GitOperationResult, ReleaseInput, ReleaseInputBuilder,
-    ReleaseOutcome, ReleaseOutput, TagResult,
+    ChangelogUpdate, CommitResult, GitOperationResult, InheritedVersionConversion, ReleaseInput,
+    ReleaseInputBuilder, ReleaseOutcome, ReleaseOutput, TagResult,
 };
 pub use validator::{ReleaseCliInput, ReleaseValidator, ValidationError, ValidationErrors};

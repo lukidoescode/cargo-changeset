@@ -12,7 +12,7 @@ use changeset_test_helpers::workspaces::{
     create_workspace_with_prerelease_dependency,
     create_workspace_with_version_tracking_additional_to_cargo,
 };
-use predicates::str::is_match;
+use predicates::str::{contains, is_match};
 
 #[test]
 fn release_bumps_chart_yaml_version_and_preserves_inline_comments() {
@@ -854,7 +854,13 @@ fn release_convert_rewrites_all_inherited_crates_and_keeps_workspace_resolvable(
         .args(["release", "--convert"])
         .current_dir(workspace.path())
         .assert()
-        .success();
+        .success()
+        .stdout(contains("Converting inherited versions to explicit:"))
+        .stdout(contains("  - crate-a\n"))
+        .stdout(contains("  - crate-b\n"))
+        .stdout(contains(
+            "Removing workspace.package.version (1.0.0) from Cargo.toml",
+        ));
 
     let crate_a_toml = fs::read_to_string(workspace.path().join("crates/crate-a/Cargo.toml"))
         .expect("failed to read crate-a Cargo.toml");
@@ -899,5 +905,48 @@ fn release_convert_rewrites_all_inherited_crates_and_keeps_workspace_resolvable(
         metadata.status.success(),
         "expected workspace to resolve after conversion:\n{}",
         String::from_utf8_lossy(&metadata.stderr)
+    );
+}
+
+#[test]
+fn release_dry_run_convert_lists_inherited_crates() {
+    let workspace = WorkspaceBuilder::virtual_workspace()
+        .workspace_package("[workspace.package]\nversion = \"1.0.0\"\nedition = \"2021\"\n")
+        .crate_member_with_inherited_version("crate-a", "crates/crate-a")
+        .crate_member_with_inherited_version("crate-b", "crates/crate-b")
+        .with_git()
+        .with_changeset_dir()
+        .build();
+    write_changeset(&workspace, "fix.md", "crate-a", "patch", "Fix a bug");
+    git_add_and_commit(&workspace, "Add changeset");
+    let manifest_paths = [
+        "Cargo.toml",
+        "crates/crate-a/Cargo.toml",
+        "crates/crate-b/Cargo.toml",
+    ];
+    let read_manifests = || {
+        manifest_paths.map(|path| {
+            fs::read_to_string(workspace.path().join(path))
+                .unwrap_or_else(|err| panic!("failed to read {path}: {err}"))
+        })
+    };
+    let manifests_before = read_manifests();
+
+    assert_cmd::cargo::cargo_bin_cmd!("cargo-changeset")
+        .args(["release", "--dry-run", "--convert"])
+        .current_dir(workspace.path())
+        .assert()
+        .success()
+        .stdout(contains("Converting inherited versions to explicit:"))
+        .stdout(contains("  - crate-a\n"))
+        .stdout(contains("  - crate-b\n"))
+        .stdout(contains(
+            "Removing workspace.package.version (1.0.0) from Cargo.toml",
+        ));
+
+    assert_eq!(
+        read_manifests(),
+        manifests_before,
+        "dry run should leave all manifests unchanged"
     );
 }
