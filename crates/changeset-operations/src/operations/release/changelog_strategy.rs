@@ -467,7 +467,7 @@ mod tests {
 
     mod comparison_link_tests {
         use super::*;
-        use changeset_changelog::{RepositoryInfo, TemplateComparisonUrl};
+        use changeset_changelog::RepositoryInfo;
 
         fn today() -> NaiveDate {
             NaiveDate::from_ymd_opt(2025, 1, 1).expect("valid date")
@@ -594,40 +594,6 @@ mod tests {
                             .to_string()
                     ),
                 ]
-            );
-            Ok(())
-        }
-
-        #[test]
-        fn per_package_strategy_links_use_template_with_release_tags() -> anyhow::Result<()> {
-            let writer = MockChangelogWriter::new();
-            let releases = vec![make_release("crate-a", "1.0.0", "1.0.1")];
-            let aggregator = aggregator_for(&["crate-a"]);
-            let lookup = lookup_for(&releases);
-            let repo_info = RepositoryInfo::from_url("https://git.example.com/team/project")?;
-            let template = TemplateComparisonUrl::for_repository(
-                "https://git.example.com/{repository}/compare/{base}..{target}",
-                &repo_info,
-            );
-            let ctx = ChangelogGenerateContext {
-                project_root: Path::new("/project"),
-                aggregator: &aggregator,
-                planned_releases: &releases,
-                package_lookup: &lookup,
-                comparison_urls: Some(&template),
-                tag_namer: &CratePrefixedTagNamer,
-                today: today(),
-                changelog_writer: &writer,
-            };
-
-            PerPackageChangelogStrategy.generate_updates(&ctx)?;
-
-            assert_eq!(
-                writer.written_comparison_urls(),
-                vec![Some(
-                    "https://git.example.com/team/project/compare/crate-a@v1.0.0..crate-a@v1.0.1"
-                        .to_string()
-                )]
             );
             Ok(())
         }

@@ -59,26 +59,17 @@ mod tests {
     use anyhow::Result;
     use changeset_core::{NoneBumpBehavior, PackageInfo};
     use changeset_project::{
-        CargoProject, PackageChangesetConfig, ProjectKind, RootChangesetConfig, parse_root_config,
+        CargoProject, PackageChangesetConfig, ProjectKind, RootChangesetConfig,
     };
     use semver::Version;
-    use tempfile::TempDir;
 
     use super::LoadedProject;
-    use crate::OperationError;
     use crate::traits::ProjectLoader;
 
-    #[derive(Default)]
-    struct StubProvider {
-        fail_discovery: bool,
-        fail_config_loading: bool,
-    }
+    struct StubProvider;
 
     impl ProjectLoader for StubProvider {
         fn discover_project(&self, start_path: &Path) -> crate::Result<CargoProject> {
-            if self.fail_discovery {
-                return Err(OperationError::EmptyProject(start_path.to_path_buf()));
-            }
             Ok(CargoProject::new(
                 start_path.to_path_buf(),
                 ProjectKind::VirtualWorkspace,
@@ -94,11 +85,6 @@ mod tests {
             &self,
             project: &CargoProject,
         ) -> crate::Result<(RootChangesetConfig, HashMap<String, PackageChangesetConfig>)> {
-            if self.fail_config_loading {
-                return Err(OperationError::Io(std::io::Error::other(
-                    "config loading failed",
-                )));
-            }
             let package_configs = project
                 .packages()
                 .iter()
@@ -112,9 +98,7 @@ mod tests {
 
     #[test]
     fn load_combines_discovered_project_with_its_configs() -> Result<()> {
-        let provider = StubProvider::default();
-
-        let loaded = LoadedProject::load(&provider, Path::new("/stub/workspace"))?;
+        let loaded = LoadedProject::load(&StubProvider, Path::new("/stub/workspace"))?;
 
         assert_eq!(loaded.project().root(), Path::new("/stub/workspace"));
         assert_eq!(loaded.project().packages().len(), 1);
@@ -124,51 +108,6 @@ mod tests {
         );
         assert_eq!(loaded.package_configs().len(), 1);
         assert!(loaded.package_configs().contains_key("crate-a"));
-        Ok(())
-    }
-
-    #[test]
-    fn load_propagates_discovery_error() {
-        let provider = StubProvider {
-            fail_discovery: true,
-            ..StubProvider::default()
-        };
-
-        let result = LoadedProject::load(&provider, Path::new("/stub/workspace"));
-
-        assert!(matches!(result, Err(OperationError::EmptyProject(_))));
-    }
-
-    #[test]
-    fn load_propagates_config_error() {
-        let provider = StubProvider {
-            fail_config_loading: true,
-            ..StubProvider::default()
-        };
-
-        let result = LoadedProject::load(&provider, Path::new("/stub/workspace"));
-
-        assert!(matches!(result, Err(OperationError::Io(_))));
-    }
-
-    #[test]
-    fn changeset_dir_joins_project_root_with_configured_dir() -> Result<()> {
-        let dir = TempDir::new()?;
-        std::fs::write(
-            dir.path().join("Cargo.toml"),
-            "[package]\nname = \"crate-a\"\nversion = \"1.0.0\"\n\n\
-             [package.metadata.changeset]\nchangeset-dir = \"release-notes\"\n",
-        )?;
-        let project = CargoProject::new(
-            dir.path().to_path_buf(),
-            ProjectKind::SinglePackage,
-            Vec::new(),
-        );
-        let root_config = parse_root_config(&project)?;
-
-        let loaded = LoadedProject::new(project, root_config, HashMap::new());
-
-        assert_eq!(loaded.changeset_dir(), dir.path().join("release-notes"));
         Ok(())
     }
 

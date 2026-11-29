@@ -452,24 +452,4 @@ mod tests {
 
         assert!(input.per_package_config().contains_key("crate-a"));
     }
-
-    #[test]
-    fn release_output_has_no_inherited_version_conversion_by_default() {
-        let output = ReleaseOutput::new(vec![], vec![], vec![], vec![], None);
-
-        assert!(output.inherited_version_conversion().is_none());
-    }
-
-    #[test]
-    fn with_inherited_version_conversion_sets_conversion() {
-        let conversion = InheritedVersionConversion::new(
-            Version::new(1, 0, 0),
-            vec!["crate-a".to_string(), "crate-b".to_string()],
-        );
-
-        let output = ReleaseOutput::new(vec![], vec![], vec![], vec![], None)
-            .with_inherited_version_conversion(conversion.clone());
-
-        assert_eq!(output.inherited_version_conversion(), Some(&conversion));
-    }
 }

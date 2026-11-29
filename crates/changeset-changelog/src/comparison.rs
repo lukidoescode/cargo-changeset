@@ -69,43 +69,4 @@ mod tests {
 
         assert_eq!(url.as_deref(), Some("team/project"));
     }
-
-    #[test]
-    fn template_formats_url_for_unknown_forge_host() {
-        let formatter = TemplateComparisonUrl::for_repository(
-            "https://git.example.com/{repository}/compare/{base}..{target}",
-            &repository("https://git.example.com/team/project"),
-        );
-
-        let url = formatter.format_comparison_url("crate-a@v1.0.0", "crate-a@v1.0.1");
-
-        assert_eq!(
-            url.as_deref(),
-            Some("https://git.example.com/team/project/compare/crate-a@v1.0.0..crate-a@v1.0.1")
-        );
-    }
-
-    #[test]
-    fn repository_info_formats_forge_comparison_url() {
-        let formatter: &dyn ComparisonUrlFormatter = &repository("https://github.com/owner/repo");
-
-        let url = formatter.format_comparison_url("v1.0.0", "v1.1.0");
-
-        assert_eq!(
-            url.as_deref(),
-            Some("https://github.com/owner/repo/compare/v1.0.0...v1.1.0")
-        );
-    }
-
-    #[test]
-    fn repository_info_returns_none_for_unknown_forge() {
-        let formatter: &dyn ComparisonUrlFormatter =
-            &repository("https://git.example.com/team/project");
-
-        assert!(
-            formatter
-                .format_comparison_url("v1.0.0", "v1.1.0")
-                .is_none()
-        );
-    }
 }

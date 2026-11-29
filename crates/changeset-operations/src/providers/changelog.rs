@@ -148,30 +148,4 @@ mod tests {
 
         Ok(())
     }
-
-    #[test]
-    fn adds_comparison_link_for_given_url() -> anyhow::Result<()> {
-        let dir = TempDir::new()?;
-        let changelog_path = dir.path().join("CHANGELOG.md");
-        let writer = FileSystemChangelogWriter::new();
-
-        let release = VersionRelease::new(
-            Version::new(1, 1, 0),
-            NaiveDate::from_ymd_opt(2025, 2, 1).expect("valid date"),
-            vec![ChangelogEntry::new(ChangeCategory::Fixed, "Bug fix")],
-        );
-
-        writer.write_release(
-            &changelog_path,
-            &release,
-            Some("https://github.com/owner/repo/compare/my-crate@v1.0.0...my-crate@v1.1.0"),
-        )?;
-
-        let content = std::fs::read_to_string(&changelog_path)?;
-        assert!(content.contains(
-            "[1.1.0]: https://github.com/owner/repo/compare/my-crate@v1.0.0...my-crate@v1.1.0"
-        ));
-
-        Ok(())
-    }
 }

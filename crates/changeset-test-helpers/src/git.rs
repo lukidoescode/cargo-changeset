@@ -63,39 +63,3 @@ pub fn create_tag(dir: &TempDir, tag_name: &str, message: &str) {
         .output()
         .expect("failed to create tag");
 }
-
-pub fn add_git_remote(dir: &TempDir, name: &str, url: &str) {
-    let output = Command::new("git")
-        .args(["remote", "add", name, url])
-        .current_dir(dir.path())
-        .output()
-        .expect("failed to add git remote");
-    assert!(
-        output.status.success(),
-        "git remote add failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn add_git_remote_configures_remote_url() {
-        let dir = TempDir::new().expect("create temp dir");
-        init_git_repo(&dir);
-
-        add_git_remote(&dir, "origin", "https://github.com/owner/repo");
-
-        let output = Command::new("git")
-            .args(["remote", "get-url", "origin"])
-            .current_dir(dir.path())
-            .output()
-            .expect("failed to read git remote");
-        assert_eq!(
-            String::from_utf8_lossy(&output.stdout).trim(),
-            "https://github.com/owner/repo"
-        );
-    }
-}

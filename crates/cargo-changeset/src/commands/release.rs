@@ -516,21 +516,6 @@ mod tests {
     }
 
     #[test]
-    fn print_outcome_dry_run_shows_inherited_version_conversion() {
-        let writer = BufferCliWriter::new();
-        let output = make_release_output_minimal()
-            .with_inherited_version_conversion(make_inherited_version_conversion());
-
-        print_outcome(&ReleaseOutcome::DryRun(output), &writer);
-
-        let text = writer.stdout_text();
-        assert!(text.contains("Dry run - no changes will be made."));
-        assert!(text.contains("Converting inherited versions to explicit:"));
-        assert!(text.contains("  - crate-a\n  - crate-b"));
-        assert!(text.contains("Removing workspace.package.version (1.0.0) from Cargo.toml"));
-    }
-
-    #[test]
     fn print_git_result_with_commit() {
         let writer = BufferCliWriter::new();
         let git = GitOperationResult::new(

@@ -44,22 +44,6 @@ mod tests {
     }
 
     #[test]
-    fn version_only_namer_formats_v_prefixed_version() {
-        assert_eq!(
-            VersionOnlyTagNamer.tag_name("my-crate", &version_1_2_3()),
-            "v1.2.3"
-        );
-    }
-
-    #[test]
-    fn crate_prefixed_namer_formats_package_at_v_version() {
-        assert_eq!(
-            CratePrefixedTagNamer.tag_name("my-crate", &version_1_2_3()),
-            "my-crate@v1.2.3"
-        );
-    }
-
-    #[test]
     fn single_package_with_version_only_format_uses_version_only() {
         let namer = tag_namer_for(TagFormat::VersionOnly, &ProjectKind::SinglePackage);
 

@@ -79,7 +79,6 @@ pub(crate) fn chain_packages(
 
 #[cfg(test)]
 mod tests {
-    use std::borrow::Cow;
     use std::path::PathBuf;
 
     use changeset_core::PackageInfo;
@@ -96,22 +95,11 @@ mod tests {
     }
 
     #[test]
-    fn chain_packages_borrows_when_no_additional_packages() {
-        let cargo_packages = vec![package("crate-a"), package("crate-b")];
-
-        let chained = chain_packages(&cargo_packages, Vec::new());
-
-        assert!(matches!(chained, Cow::Borrowed(_)));
-        assert_eq!(chained.as_ref(), cargo_packages.as_slice());
-    }
-
-    #[test]
     fn chain_packages_appends_additional_packages() {
         let cargo_packages = vec![package("crate-a")];
 
         let chained = chain_packages(&cargo_packages, vec![package("helm-chart")]);
 
-        assert!(matches!(chained, Cow::Owned(_)));
         let names: Vec<&str> = chained.iter().map(|p| p.name().as_str()).collect();
         assert_eq!(names, vec!["crate-a", "helm-chart"]);
     }

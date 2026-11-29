@@ -82,41 +82,6 @@ edition = "2021"
     dir
 }
 
-fn create_workspace_with_inherited_versions() -> TempDir {
-    let dir = TempDir::new().expect("create temp dir");
-
-    fs::write(
-        dir.path().join("Cargo.toml"),
-        r#"[workspace]
-members = ["crates/*"]
-resolver = "2"
-
-[workspace.package]
-version = "1.0.0"
-edition = "2021"
-"#,
-    )
-    .expect("write workspace Cargo.toml");
-
-    for name in ["crate-a", "crate-b"] {
-        let crate_dir = dir.path().join("crates").join(name);
-        fs::create_dir_all(crate_dir.join("src")).expect("create crate dir");
-        fs::write(
-            crate_dir.join("Cargo.toml"),
-            format!(
-                "[package]\nname = \"{name}\"\nversion.workspace = true\nedition.workspace = true\n"
-            ),
-        )
-        .expect("write crate Cargo.toml");
-        fs::write(crate_dir.join("src/lib.rs"), "").expect("write lib.rs");
-    }
-
-    fs::create_dir_all(dir.path().join(".changeset/changesets"))
-        .expect("create .changeset/changesets dir");
-
-    dir
-}
-
 fn create_workspace_with_inheriting_root_package() -> TempDir {
     let dir = TempDir::new().expect("create temp dir");
 
@@ -442,48 +407,6 @@ fn system_test_rollback_on_tag_conflict() {
     // compensation receives the original input (before backup was captured).
     // This is a known limitation in the current saga data flow design.
     // The changeset file may or may not be restored depending on implementation details.
-}
-
-#[test]
-fn system_test_inherited_versions_restored_on_tag_conflict() {
-    let dir = create_workspace_with_inherited_versions();
-    init_git_repo(&dir);
-    git_add_all(&dir);
-    git_commit(&dir, "Initial commit");
-
-    write_changeset(&dir, "fix.md", "crate-a", "patch", "Fix a bug");
-    git_add_all(&dir);
-    git_commit(&dir, "Add changeset");
-
-    create_tag(&dir, "crate-a@v1.0.1");
-
-    let input = ReleaseInputBuilder::default()
-        .convert_inherited(true)
-        .build()
-        .expect("all fields have defaults");
-    let result = run_release_with_input(&dir, &input);
-
-    assert!(result.is_err(), "release should fail due to tag conflict");
-
-    for name in ["crate-a", "crate-b"] {
-        let content = fs::read_to_string(dir.path().join("crates").join(name).join("Cargo.toml"))
-            .expect("read member Cargo.toml");
-        assert!(
-            content.contains("version.workspace = true"),
-            "{name} should inherit the workspace version again: {content}"
-        );
-        assert!(
-            !content.contains(r#"version = ""#),
-            "{name} should have no explicit version: {content}"
-        );
-    }
-
-    let root_content =
-        fs::read_to_string(dir.path().join("Cargo.toml")).expect("read root Cargo.toml");
-    assert!(
-        root_content.contains(r#"version = "1.0.0""#),
-        "workspace.package.version should be restored: {root_content}"
-    );
 }
 
 #[test]

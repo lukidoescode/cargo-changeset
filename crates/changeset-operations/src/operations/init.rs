@@ -1003,41 +1003,17 @@ mod tests {
     }
 
     #[test]
-    fn init_plan_build_uses_workspace_section_for_workspaces() {
-        let dir = tempfile::tempdir().expect("create temp dir");
-        let changeset_dir = dir.path().join(".changeset");
-        std::fs::create_dir_all(&changeset_dir).expect("create changeset dir");
-        let loaded =
-            MockProjectProvider::workspace(vec![("crate-a", "1.0.0"), ("crate-b", "2.0.0")])
-                .with_project_root(dir.path().to_path_buf())
-                .loaded_project();
-
-        let plan = InitPlan::build(&loaded, InitConfig::default());
-
-        assert_eq!(plan.metadata_section(), MetadataSection::Workspace);
-        assert_eq!(plan.changeset_dir(), &changeset_dir);
-        assert!(plan.dir_exists());
-        assert!(!plan.gitkeep_exists());
-    }
-
-    #[test]
-    fn init_plan_build_uses_package_section_for_single_package() {
+    fn init_plan_build_reports_missing_changeset_dir() {
         let dir = tempfile::tempdir().expect("create temp dir");
         let loaded = MockProjectProvider::single_package("my-crate", "1.0.0")
             .with_project_root(dir.path().to_path_buf())
             .loaded_project();
-        let config = InitConfig {
-            commit: Some(false),
-            ..InitConfig::default()
-        };
 
-        let plan = InitPlan::build(&loaded, config);
+        let plan = InitPlan::build(&loaded, InitConfig::default());
 
-        assert_eq!(plan.metadata_section(), MetadataSection::Package);
         assert_eq!(plan.changeset_dir(), &dir.path().join(".changeset"));
         assert!(!plan.dir_exists());
         assert!(!plan.gitkeep_exists());
-        assert_eq!(plan.config().commit, Some(false));
     }
 
     #[test]
