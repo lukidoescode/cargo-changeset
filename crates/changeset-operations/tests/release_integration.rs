@@ -373,11 +373,45 @@ fn inherited_version_conversion_with_convert_flag() {
         "crate-a should not have inherited version"
     );
 
+    let unreleased_crate_content =
+        fs::read_to_string(dir.path().join("crates/crate-b/Cargo.toml")).expect("read crate-b");
+    assert!(
+        unreleased_crate_content.contains(r#"version = "1.0.0""#),
+        "unreleased crate-b should get the workspace version: {unreleased_crate_content}"
+    );
+    assert!(
+        !unreleased_crate_content.contains("version.workspace"),
+        "crate-b should not have inherited version"
+    );
+
     let root_content =
         fs::read_to_string(dir.path().join("Cargo.toml")).expect("read root Cargo.toml");
     assert!(
         !root_content.contains("version ="),
         "workspace.package.version should be removed: {root_content}"
+    );
+}
+
+#[test]
+fn inherited_version_conversion_keeps_workspace_resolvable() {
+    let dir = create_workspace_with_inherited_versions();
+    write_changeset(&dir, "fix.md", "crate-a", "patch", "Fix something");
+
+    let result = run_release(&dir, false, true).expect("release should succeed");
+    assert!(
+        matches!(result, ReleaseOutcome::Executed(_)),
+        "expected Executed outcome"
+    );
+
+    let output = Command::new("cargo")
+        .args(["metadata", "--no-deps", "--format-version", "1"])
+        .current_dir(dir.path())
+        .output()
+        .expect("run cargo metadata");
+    assert!(
+        output.status.success(),
+        "workspace should still resolve after conversion: {}",
+        String::from_utf8_lossy(&output.stderr)
     );
 }
 

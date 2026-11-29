@@ -83,7 +83,7 @@ pub(crate) struct ReleaseArgs {
     #[arg(long)]
     pub dry_run: bool,
 
-    /// Convert inherited versions (version.workspace = true) to explicit versions
+    /// Convert every inherited version (version.workspace = true) to an explicit version and remove workspace.package.version
     #[arg(long)]
     pub convert: bool,
 

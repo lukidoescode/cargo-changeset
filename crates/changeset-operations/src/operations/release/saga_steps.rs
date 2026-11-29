@@ -16,8 +16,8 @@ use crate::OperationError;
 use crate::traits::{
     ChangelogWriter, ChangesetReader, ChangesetWriter, ExternalManifestVersionReader,
     ExternalManifestVersionWriter, GitCommitProvider, GitStagingProvider, GitTagProvider,
-    LockfileUpdater, ManifestDependencyWriter, ManifestVersionWriter, ReleaseStateIO,
-    WorkspaceVersionManager,
+    InheritedVersionWriter, LockfileUpdater, ManifestDependencyWriter, ManifestVersionWriter,
+    ReleaseStateIO, WorkspaceVersionManager,
 };
 
 macro_rules! saga_step_struct {
@@ -41,6 +41,65 @@ macro_rules! saga_step_struct {
             }
         }
     };
+}
+
+saga_step_struct!(ConvertInheritedVersionsStep);
+
+impl<G, M, RW, S, C> SagaStep for ConvertInheritedVersionsStep<G, M, RW, S, C>
+where
+    G: Send + Sync,
+    M: ManifestVersionWriter + InheritedVersionWriter,
+    RW: Send + Sync,
+    S: Send + Sync,
+    C: Send + Sync,
+{
+    type Input = ReleaseSagaData;
+    type Output = ReleaseSagaData;
+    type Context = ReleaseSagaContext<G, M, RW, S, C>;
+    type Error = OperationError;
+
+    fn name(&self) -> &'static str {
+        "convert_inherited_versions"
+    }
+
+    fn execute(
+        &self,
+        ctx: &Self::Context,
+        input: Self::Input,
+    ) -> Result<Self::Output, Self::Error> {
+        if let Some(conversion) = &input.workspace_version_conversion {
+            for manifest_path in &conversion.inheriting_manifests {
+                ctx.manifest_writer()
+                    .write_version(manifest_path, &conversion.workspace_version)?;
+                ctx.manifest_writer()
+                    .verify_version(manifest_path, &conversion.workspace_version)?;
+                debug!(
+                    manifest = %manifest_path.display(),
+                    version = %conversion.workspace_version,
+                    "converted inherited version to explicit version"
+                );
+            }
+        }
+        Ok(input)
+    }
+
+    fn compensate(&self, ctx: &Self::Context, input: Self::Input) -> Result<(), Self::Error> {
+        if let Some(conversion) = &input.workspace_version_conversion {
+            debug!(
+                count = conversion.inheriting_manifests.len(),
+                "restoring inherited workspace versions"
+            );
+            for manifest_path in &conversion.inheriting_manifests {
+                ctx.manifest_writer()
+                    .write_inherited_version(manifest_path)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn compensation_description(&self) -> String {
+        "restore inherited workspace versions".to_string()
+    }
 }
 
 saga_step_struct!(WriteManifestVersionsStep);
@@ -370,30 +429,21 @@ where
     fn execute(
         &self,
         ctx: &Self::Context,
-        mut input: Self::Input,
+        input: Self::Input,
     ) -> Result<Self::Output, Self::Error> {
-        if !input.inherited_packages.is_empty() {
-            input.original_workspace_version = ctx
-                .manifest_writer()
-                .read_workspace_version(input.root_manifest_path())?;
+        if input.workspace_version_conversion.is_some() {
             ctx.manifest_writer()
                 .remove_workspace_version(input.root_manifest_path())?;
-            input.workspace_version_removed = true;
         }
         Ok(input)
     }
 
     fn compensate(&self, ctx: &Self::Context, input: Self::Input) -> Result<(), Self::Error> {
-        if !input.inherited_packages.is_empty() {
-            if let Some(version) = &input.original_workspace_version {
-                ctx.manifest_writer()
-                    .write_workspace_version(input.root_manifest_path(), version)?;
-            } else if let Some(release) = input.planned_releases().first() {
-                ctx.manifest_writer().write_workspace_version(
-                    input.root_manifest_path(),
-                    release.current_version(),
-                )?;
-            }
+        if let Some(conversion) = &input.workspace_version_conversion {
+            ctx.manifest_writer().write_workspace_version(
+                input.root_manifest_path(),
+                &conversion.workspace_version,
+            )?;
         }
         Ok(())
     }
@@ -687,8 +737,9 @@ where
             files.push(update.manifest_path.clone());
         }
 
-        if input.workspace_version_removed {
+        if let Some(conversion) = &input.workspace_version_conversion {
             files.push(input.root_manifest_path().clone());
+            files.extend(conversion.inheriting_manifests.iter().cloned());
         }
 
         for update in input.changelog_updates() {
@@ -1065,7 +1116,9 @@ mod tests {
         MockChangelogWriter, MockChangesetReader, MockGitProvider, MockManifestWriter,
         MockReleaseStateIO,
     };
-    use crate::operations::release::saga_data::{AdditionalManifestInfo, SagaReleaseOptions};
+    use crate::operations::release::saga_data::{
+        AdditionalManifestInfo, SagaReleaseOptions, WorkspaceVersionConversion,
+    };
     use crate::operations::release::types::{GitOptions, ReleaseClassification};
     use crate::types::PackageVersion;
 
@@ -1130,6 +1183,158 @@ mod tests {
                 should_delete_changesets: true,
             },
         })
+    }
+
+    type TestConvertInheritedStep = ConvertInheritedVersionsStep<
+        MockGitProvider,
+        MockManifestWriter,
+        MockChangesetReader,
+        MockReleaseStateIO,
+        MockChangelogWriter,
+    >;
+
+    fn make_test_conversion(workspace_version: &str) -> WorkspaceVersionConversion {
+        WorkspaceVersionConversion {
+            workspace_version: workspace_version.parse().expect("valid version"),
+            inheriting_manifests: vec![
+                PathBuf::from("/mock/project/crates/pkg-a/Cargo.toml"),
+                PathBuf::from("/mock/project/crates/pkg-b/Cargo.toml"),
+            ],
+        }
+    }
+
+    #[test]
+    fn convert_inherited_versions_writes_workspace_version_to_each_manifest() -> anyhow::Result<()>
+    {
+        let manifest_writer = Arc::new(MockManifestWriter::new());
+        let ctx = make_test_context(
+            Arc::new(MockGitProvider::new()),
+            Arc::clone(&manifest_writer),
+            Arc::new(MockChangesetReader::new()),
+            Arc::new(MockReleaseStateIO::new()),
+        );
+        let step = TestConvertInheritedStep::new();
+        let input =
+            make_test_data().with_workspace_version_conversion(Some(make_test_conversion("1.2.3")));
+
+        SagaStep::execute(&step, &ctx, input)?;
+
+        let expected_version: Version = "1.2.3".parse()?;
+        assert_eq!(
+            manifest_writer.written_versions(),
+            vec![
+                (
+                    PathBuf::from("/mock/project/crates/pkg-a/Cargo.toml"),
+                    expected_version.clone()
+                ),
+                (
+                    PathBuf::from("/mock/project/crates/pkg-b/Cargo.toml"),
+                    expected_version
+                ),
+            ]
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn convert_inherited_versions_is_noop_without_conversion() -> anyhow::Result<()> {
+        let manifest_writer = Arc::new(MockManifestWriter::new());
+        let ctx = make_test_context(
+            Arc::new(MockGitProvider::new()),
+            Arc::clone(&manifest_writer),
+            Arc::new(MockChangesetReader::new()),
+            Arc::new(MockReleaseStateIO::new()),
+        );
+        let step = TestConvertInheritedStep::new();
+
+        let result = SagaStep::execute(&step, &ctx, make_test_data())?;
+        SagaStep::compensate(&step, &ctx, result)?;
+
+        assert!(manifest_writer.written_versions().is_empty());
+        assert!(manifest_writer.inherited_restored().is_empty());
+
+        Ok(())
+    }
+
+    #[test]
+    fn convert_inherited_versions_compensation_restores_inheritance() -> anyhow::Result<()> {
+        let manifest_writer = Arc::new(MockManifestWriter::new());
+        let ctx = make_test_context(
+            Arc::new(MockGitProvider::new()),
+            Arc::clone(&manifest_writer),
+            Arc::new(MockChangesetReader::new()),
+            Arc::new(MockReleaseStateIO::new()),
+        );
+        let step = TestConvertInheritedStep::new();
+        let input =
+            make_test_data().with_workspace_version_conversion(Some(make_test_conversion("1.0.0")));
+
+        SagaStep::compensate(&step, &ctx, input)?;
+
+        assert_eq!(
+            manifest_writer.inherited_restored(),
+            vec![
+                PathBuf::from("/mock/project/crates/pkg-a/Cargo.toml"),
+                PathBuf::from("/mock/project/crates/pkg-b/Cargo.toml"),
+            ]
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn stage_files_includes_converted_manifests_and_root_manifest() -> anyhow::Result<()> {
+        let git_provider = Arc::new(MockGitProvider::new());
+        let ctx = make_test_context(
+            Arc::clone(&git_provider),
+            Arc::new(MockManifestWriter::new()),
+            Arc::new(MockChangesetReader::new()),
+            Arc::new(MockReleaseStateIO::new()),
+        );
+        let step: StageFilesStep<
+            MockGitProvider,
+            MockManifestWriter,
+            MockChangesetReader,
+            MockReleaseStateIO,
+            MockChangelogWriter,
+        > = StageFilesStep::new();
+        let released_manifest = PathBuf::from("/mock/project/crates/pkg-a/Cargo.toml");
+        let mut input =
+            make_test_data().with_workspace_version_conversion(Some(make_test_conversion("1.0.0")));
+        input.manifest_updates.push(ManifestUpdate {
+            manifest_path: released_manifest.clone(),
+            old_version: "1.0.0".parse()?,
+            new_version: "1.0.1".parse()?,
+            written: true,
+        });
+
+        let result = SagaStep::execute(&step, &ctx, input)?;
+
+        assert!(result.files_were_staged);
+        assert!(
+            result
+                .staged_files
+                .contains(&PathBuf::from("/mock/project/Cargo.toml")),
+            "root manifest should be staged"
+        );
+        assert!(
+            result
+                .staged_files
+                .contains(&PathBuf::from("/mock/project/crates/pkg-b/Cargo.toml")),
+            "converted manifest without release should be staged"
+        );
+        assert_eq!(
+            result
+                .staged_files
+                .iter()
+                .filter(|p| **p == released_manifest)
+                .count(),
+            1,
+            "released and converted manifest should be staged once"
+        );
+
+        Ok(())
     }
 
     #[test]
@@ -2702,11 +2907,11 @@ mod tests {
         }
 
         #[test]
-        fn rollback_restores_workspace_version_on_failure() {
+        fn remove_workspace_version_compensation_restores_conversion_version() {
             let git_provider = Arc::new(MockGitProvider::new());
             let manifest_writer = Arc::new(
                 MockManifestWriter::new()
-                    .with_workspace_version("1.0.0".parse().expect("valid version")),
+                    .with_workspace_version("2.0.0".parse().expect("valid version")),
             );
             let changeset_rw = Arc::new(MockChangesetReader::new());
 
@@ -2739,17 +2944,16 @@ mod tests {
                 .then(Stage::new())
                 .build();
 
-            let mut input = make_test_data();
-            input.inherited_packages = vec!["pkg-a".to_string()];
-            input.original_workspace_version = Some("1.0.0".parse().expect("valid version"));
+            let input = make_test_data()
+                .with_workspace_version_conversion(Some(make_test_conversion("2.0.0")));
 
             let result = saga.execute(&ctx, input);
             assert!(result.is_err(), "saga should fail on stage");
 
             assert_eq!(
                 manifest_writer.get_workspace_version(),
-                Some("1.0.0".parse().expect("valid version")),
-                "workspace version should be restored"
+                Some("2.0.0".parse().expect("valid version")),
+                "workspace version should be restored from the conversion, not from the first release"
             );
             assert!(
                 !manifest_writer.workspace_version_removed(),

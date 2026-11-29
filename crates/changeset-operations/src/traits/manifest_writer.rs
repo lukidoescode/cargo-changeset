@@ -11,6 +11,7 @@ pub trait FullManifestWriter:
     ManifestVersionWriter
     + ManifestDependencyWriter
     + WorkspaceVersionManager
+    + InheritedVersionWriter
     + InheritedVersionChecker
     + LockfileUpdater
 {
@@ -19,6 +20,7 @@ impl<
     T: ManifestVersionWriter
         + ManifestDependencyWriter
         + WorkspaceVersionManager
+        + InheritedVersionWriter
         + InheritedVersionChecker
         + LockfileUpdater,
 > FullManifestWriter for T
@@ -66,6 +68,15 @@ pub trait WorkspaceVersionManager: Send + Sync {
     ///
     /// Propagates manifest write errors.
     fn write_workspace_version(&self, manifest_path: &Path, version: &Version) -> Result<()>;
+}
+
+pub trait InheritedVersionWriter: Send + Sync {
+    /// Makes the package at `manifest_path` inherit `workspace.package.version`.
+    ///
+    /// # Errors
+    ///
+    /// Propagates manifest write errors.
+    fn write_inherited_version(&self, manifest_path: &Path) -> Result<()>;
 }
 
 pub trait LockfileUpdater: Send + Sync {

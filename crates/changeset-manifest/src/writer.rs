@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use semver::Version;
-use toml_edit::{DocumentMut, Item, Table, TableLike, value};
+use toml_edit::{DocumentMut, InlineTable, Item, Table, TableLike, value};
 
 use crate::config::{InitConfig, MetadataSection};
 use crate::error::ManifestError;
@@ -13,28 +13,21 @@ const DEPENDENCY_SECTIONS: [&str; 3] = ["dependencies", "dev-dependencies", "bui
 ///
 /// Returns an error if the manifest cannot be read, parsed, or written.
 pub fn write_version(path: &Path, version: &Version) -> Result<(), ManifestError> {
-    let mut doc = read_document(path)?;
+    set_package_version(path, value(version.to_string()))
+}
 
-    let package = doc
-        .get_mut("package")
-        .ok_or_else(|| ManifestError::MissingField {
-            path: path.to_path_buf(),
-            field: "package".to_string(),
-        })?;
-
-    let package_table = package
-        .as_table_like_mut()
-        .ok_or_else(|| ManifestError::MissingField {
-            path: path.to_path_buf(),
-            field: "package (as table)".to_string(),
-        })?;
-
-    package_table.insert("version", value(version.to_string()));
-
-    std::fs::write(path, doc.to_string()).map_err(|source| ManifestError::Write {
-        path: path.to_path_buf(),
-        source,
-    })
+/// Sets `package.version` to `version.workspace = true`, so the package
+/// inherits `workspace.package.version` again.
+///
+/// # Errors
+///
+/// Returns an error if the manifest cannot be read, parsed, or written, or if
+/// it has no `[package]` table.
+pub fn write_inherited_version(path: &Path) -> Result<(), ManifestError> {
+    let mut inherited = InlineTable::new();
+    inherited.insert("workspace", true.into());
+    inherited.set_dotted(true);
+    set_package_version(path, value(inherited))
 }
 
 /// # Errors
@@ -210,6 +203,31 @@ pub fn update_dependency_version(
     Ok(changed)
 }
 
+fn set_package_version(path: &Path, version: Item) -> Result<(), ManifestError> {
+    let mut doc = read_document(path)?;
+
+    let package = doc
+        .get_mut("package")
+        .ok_or_else(|| ManifestError::MissingField {
+            path: path.to_path_buf(),
+            field: "package".to_string(),
+        })?;
+
+    let package_table = package
+        .as_table_like_mut()
+        .ok_or_else(|| ManifestError::MissingField {
+            path: path.to_path_buf(),
+            field: "package (as table)".to_string(),
+        })?;
+
+    package_table.insert("version", version);
+
+    std::fs::write(path, doc.to_string()).map_err(|source| ManifestError::Write {
+        path: path.to_path_buf(),
+        source,
+    })
+}
+
 fn update_dep_entry(deps: &mut Item, dep_name: &str, new_version: &Version) -> bool {
     let Some(entry) = deps.get_mut(dep_name) else {
         return false;
@@ -382,6 +400,7 @@ fn populate_changeset_table(changeset_table: &mut Table, config: &InitConfig) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::reader::has_inherited_version;
 
     #[test]
     fn write_version_updates_package_version() {
@@ -440,6 +459,60 @@ edition = "2021"
         let content = std::fs::read_to_string(&path).expect("read file");
         assert!(content.contains("# Package configuration"));
         assert!(content.contains("# After version comment"));
+    }
+
+    #[test]
+    fn write_inherited_version_marks_version_as_workspace_inherited() {
+        let toml = r#"
+[package]
+name = "test-crate"
+version = "1.0.0"
+edition = "2021"
+"#;
+        let dir = tempfile::tempdir().expect("create temp dir");
+        let path = dir.path().join("Cargo.toml");
+        std::fs::write(&path, toml).expect("write test file");
+
+        write_inherited_version(&path).expect("write inherited version");
+
+        let content = std::fs::read_to_string(&path).expect("read file");
+        assert!(content.contains("version.workspace = true"));
+        assert!(!content.contains(r#"version = "1.0.0""#));
+        assert!(content.contains(r#"edition = "2021""#));
+        assert!(has_inherited_version(&path).expect("read inheritance"));
+    }
+
+    #[test]
+    fn write_inherited_version_reverts_write_version_conversion() {
+        let toml = r#"[package]
+name = "test-crate"
+version.workspace = true
+edition = "2021"
+"#;
+        let dir = tempfile::tempdir().expect("create temp dir");
+        let path = dir.path().join("Cargo.toml");
+        std::fs::write(&path, toml).expect("write test file");
+
+        write_version(&path, &Version::new(1, 0, 0)).expect("write version");
+        write_inherited_version(&path).expect("write inherited version");
+
+        let content = std::fs::read_to_string(&path).expect("read file");
+        assert_eq!(content, toml);
+    }
+
+    #[test]
+    fn write_inherited_version_fails_without_package_table() {
+        let toml = r#"
+[workspace]
+members = ["crates/*"]
+"#;
+        let dir = tempfile::tempdir().expect("create temp dir");
+        let path = dir.path().join("Cargo.toml");
+        std::fs::write(&path, toml).expect("write test file");
+
+        let result = write_inherited_version(&path);
+
+        assert!(matches!(result, Err(ManifestError::MissingField { .. })));
     }
 
     #[test]

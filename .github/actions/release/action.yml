@@ -13,7 +13,7 @@ inputs:
     required: false
     default: 'false'
   convert:
-    description: Convert pre-release versions to stable
+    description: Convert inherited versions (`version.workspace = true`) to explicit
     required: false
     default: 'false'
   no-commit:

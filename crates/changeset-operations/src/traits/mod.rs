@@ -36,8 +36,8 @@ pub use manage_interaction::{
 };
 pub use manifest_writer::{
     ExternalManifestVersionReader, ExternalManifestVersionWriter, FullManifestWriter,
-    LockfileUpdater, ManifestDependencyWriter, ManifestMetadataWriter, ManifestVersionWriter,
-    WorkspaceVersionManager,
+    InheritedVersionWriter, LockfileUpdater, ManifestDependencyWriter, ManifestMetadataWriter,
+    ManifestVersionWriter, WorkspaceVersionManager,
 };
 pub use project_provider::{DependencyGraphProvider, ProjectProvider};
 pub use release_state_io::ReleaseStateIO;

@@ -24,11 +24,11 @@ use crate::traits::{
     ExternalManifestVersionReader, ExternalManifestVersionWriter, FilteringSettingsInput,
     GitCommitProvider, GitDiffProvider, GitSettingsInput, GitStagingProvider, GitStatusProvider,
     GitTagProvider, GitWorkdirDiffProvider, GraduationAction, GraduationInteractionProvider,
-    InheritedVersionChecker, InitInteractionProvider, InteractionProvider, LockfileUpdater,
-    ManifestDependencyWriter, ManifestMetadataWriter, ManifestVersionWriter, MenuSelection,
-    PackageSelection, PrereleaseAction, PrereleaseInteractionProvider, ProjectContext,
-    ProjectProvider, ReleaseStateIO, VersionSettingsInput, VersionTrackingDependencyWriter,
-    WorkspaceVersionManager,
+    InheritedVersionChecker, InheritedVersionWriter, InitInteractionProvider, InteractionProvider,
+    LockfileUpdater, ManifestDependencyWriter, ManifestMetadataWriter, ManifestVersionWriter,
+    MenuSelection, PackageSelection, PrereleaseAction, PrereleaseInteractionProvider,
+    ProjectContext, ProjectProvider, ReleaseStateIO, VersionSettingsInput,
+    VersionTrackingDependencyWriter, WorkspaceVersionManager,
 };
 
 macro_rules! impl_arc_delegation {
@@ -914,6 +914,7 @@ struct MockManifestState {
     dependency_update_returns_true: bool,
     removed_workspace_version: bool,
     workspace_version: Option<Version>,
+    inherited_restored: Vec<PathBuf>,
     written_metadata: Vec<(PathBuf, MetadataSection, InitConfig)>,
     lockfile_content: Option<Vec<u8>>,
     lockfile_restored: Option<Vec<u8>>,
@@ -938,6 +939,7 @@ impl MockManifestWriter {
                 dependency_update_returns_true: false,
                 removed_workspace_version: false,
                 workspace_version: None,
+                inherited_restored: Vec::new(),
                 written_metadata: Vec::new(),
                 lockfile_content: None,
                 lockfile_restored: None,
@@ -1019,6 +1021,15 @@ impl MockManifestWriter {
             .lock()
             .expect("lock poisoned")
             .workspace_version
+            .clone()
+    }
+
+    #[must_use]
+    pub fn inherited_restored(&self) -> Vec<PathBuf> {
+        self.state
+            .lock()
+            .expect("lock poisoned")
+            .inherited_restored
             .clone()
     }
 
@@ -1138,6 +1149,17 @@ impl WorkspaceVersionManager for MockManifestWriter {
         let mut state = self.state.lock().expect("lock poisoned");
         state.workspace_version = Some(version.clone());
         state.removed_workspace_version = false;
+        Ok(())
+    }
+}
+
+impl InheritedVersionWriter for MockManifestWriter {
+    fn write_inherited_version(&self, manifest_path: &Path) -> Result<()> {
+        self.state
+            .lock()
+            .expect("lock poisoned")
+            .inherited_restored
+            .push(manifest_path.to_path_buf());
         Ok(())
     }
 }
@@ -1282,6 +1304,12 @@ impl_arc_delegation! {
         fn read_workspace_version(&self, manifest_path: &Path) -> Result<Option<Version>>;
         fn remove_workspace_version(&self, manifest_path: &Path) -> Result<()>;
         fn write_workspace_version(&self, manifest_path: &Path, version: &Version) -> Result<()>;
+    }
+}
+
+impl_arc_delegation! {
+    impl InheritedVersionWriter for Arc<MockManifestWriter> {
+        fn write_inherited_version(&self, manifest_path: &Path) -> Result<()>;
     }
 }
 

@@ -837,3 +837,67 @@ crate-a = { workspace = true }
         "workspace.dependencies version should be updated to 1.1.0, got:\n{root_content}"
     );
 }
+
+#[test]
+fn release_convert_rewrites_all_inherited_crates_and_keeps_workspace_resolvable() {
+    let workspace = WorkspaceBuilder::virtual_workspace()
+        .workspace_package("[workspace.package]\nversion = \"1.0.0\"\nedition = \"2021\"\n")
+        .crate_member_with_inherited_version("crate-a", "crates/crate-a")
+        .crate_member_with_inherited_version("crate-b", "crates/crate-b")
+        .with_git()
+        .with_changeset_dir()
+        .build();
+    write_changeset(&workspace, "fix.md", "crate-a", "patch", "Fix a bug");
+    git_add_and_commit(&workspace, "Add changeset");
+
+    assert_cmd::cargo::cargo_bin_cmd!("cargo-changeset")
+        .args(["release", "--convert"])
+        .current_dir(workspace.path())
+        .assert()
+        .success();
+
+    let crate_a_toml = fs::read_to_string(workspace.path().join("crates/crate-a/Cargo.toml"))
+        .expect("failed to read crate-a Cargo.toml");
+    assert!(
+        crate_a_toml.contains(r#"version = "1.0.1""#)
+            && !crate_a_toml.contains("version.workspace"),
+        "expected crate-a to have explicit version 1.0.1, got:\n{crate_a_toml}"
+    );
+
+    let crate_b_toml = fs::read_to_string(workspace.path().join("crates/crate-b/Cargo.toml"))
+        .expect("failed to read crate-b Cargo.toml");
+    assert!(
+        crate_b_toml.contains(r#"version = "1.0.0""#)
+            && !crate_b_toml.contains("version.workspace"),
+        "expected unreleased crate-b to have explicit version 1.0.0, got:\n{crate_b_toml}"
+    );
+
+    let root_toml = fs::read_to_string(workspace.path().join("Cargo.toml"))
+        .expect("failed to read root Cargo.toml");
+    assert!(
+        !root_toml.contains("version ="),
+        "expected workspace.package.version to be removed, got:\n{root_toml}"
+    );
+
+    let status = Command::new("git")
+        .args(["status", "--porcelain"])
+        .current_dir(workspace.path())
+        .output()
+        .expect("failed to run git status");
+    let status_output = String::from_utf8_lossy(&status.stdout);
+    assert!(
+        status_output.trim().is_empty(),
+        "expected all converted manifests to be committed, got:\n{status_output}"
+    );
+
+    let metadata = Command::new("cargo")
+        .args(["metadata", "--no-deps", "--format-version", "1"])
+        .current_dir(workspace.path())
+        .output()
+        .expect("failed to run cargo metadata");
+    assert!(
+        metadata.status.success(),
+        "expected workspace to resolve after conversion:\n{}",
+        String::from_utf8_lossy(&metadata.stderr)
+    );
+}

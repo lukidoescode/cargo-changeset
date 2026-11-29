@@ -303,7 +303,7 @@ Consume changesets and execute the release.
 | Flag | Description |
 |------|-------------|
 | `--dry-run` | Preview changes without modifying files |
-| `--convert` | Convert inherited versions (`version.workspace = true`) to explicit |
+| `--convert` | Convert every inherited version (`version.workspace = true`) to an explicit version and remove `workspace.package.version` |
 | `--no-commit` | Skip git commit; allows dirty working tree |
 | `--no-tags` | Skip creating git tags |
 | `--keep-changesets` | Do not delete changeset files after release |
@@ -481,7 +481,7 @@ The action reads `user.name` and `user.email` from git config and passes them in
 | Input | Default | Description |
 |-------|---------|-------------|
 | `dry-run` | `false` | Preview without modifying files |
-| `convert` | `false` | Convert inherited versions to explicit |
+| `convert` | `false` | Convert every inherited version (`version.workspace = true`) to an explicit version and remove `workspace.package.version` |
 | `no-commit` | `false` | Skip creating a release commit |
 | `no-tags` | `false` | Skip creating git tags |
 | `keep-changesets` | `false` | Keep changeset files after release |

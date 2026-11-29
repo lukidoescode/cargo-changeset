@@ -11,8 +11,9 @@ use changeset_core::VersionTrackingDependency;
 
 use crate::traits::{
     AdditionalPackageConfigWriter, ExternalManifestVersionReader, ExternalManifestVersionWriter,
-    InheritedVersionChecker, LockfileUpdater, ManifestDependencyWriter, ManifestMetadataWriter,
-    ManifestVersionWriter, VersionTrackingDependencyWriter, WorkspaceVersionManager,
+    InheritedVersionChecker, InheritedVersionWriter, LockfileUpdater, ManifestDependencyWriter,
+    ManifestMetadataWriter, ManifestVersionWriter, VersionTrackingDependencyWriter,
+    WorkspaceVersionManager,
 };
 
 pub struct FileSystemManifestWriter;
@@ -82,6 +83,12 @@ impl WorkspaceVersionManager for FileSystemManifestWriter {
             manifest_path,
             version,
         )?)
+    }
+}
+
+impl InheritedVersionWriter for FileSystemManifestWriter {
+    fn write_inherited_version(&self, manifest_path: &Path) -> Result<()> {
+        Ok(changeset_manifest::write_inherited_version(manifest_path)?)
     }
 }
 

@@ -11,12 +11,13 @@ use super::classifiers::{self, EarlyReturnDecision};
 use super::context::ReleaseSagaContext;
 use super::saga_data::{
     AdditionalManifestInfo, ReleaseSagaData, SagaReleaseOptions, VersionTrackingWrite,
+    WorkspaceVersionConversion,
 };
 use super::saga_steps::{
-    ClearChangesetsConsumedStep, CreateCommitStep, CreateTagsStep, DeleteChangesetFilesStep,
-    MarkChangesetsConsumedStep, RemoveWorkspaceVersionStep, RestoreChangelogsStep, StageFilesStep,
-    UpdateDependencyVersionsStep, UpdateLockfileStep, UpdateReleaseStateStep,
-    WriteManifestVersionsStep, WriteVersionTrackingStep,
+    ClearChangesetsConsumedStep, ConvertInheritedVersionsStep, CreateCommitStep, CreateTagsStep,
+    DeleteChangesetFilesStep, MarkChangesetsConsumedStep, RemoveWorkspaceVersionStep,
+    RestoreChangelogsStep, StageFilesStep, UpdateDependencyVersionsStep, UpdateLockfileStep,
+    UpdateReleaseStateStep, WriteManifestVersionsStep, WriteVersionTrackingStep,
 };
 use super::types::{
     ChangelogUpdate, GitOptions, PrepareResult, ReleaseClassification, ReleaseContext,
@@ -463,7 +464,10 @@ where
             classification: context.classification,
             git_options: context.git_options,
         })
-        .with_inherited_packages(context.inherited_packages.clone())
+        .with_workspace_version_conversion(collect_workspace_version_conversion(
+            context.project.packages(),
+            &context.inherited_packages,
+        ))
         .with_prerelease_state(context.prerelease_state.as_ref())
         .with_graduation_state(context.graduation_state.as_ref())
         .with_additional_packages(additional_package_manifests)
@@ -483,6 +487,7 @@ where
         saga_data: ReleaseSagaData,
     ) -> Result<ReleaseSagaData> {
         type RestoreChangelogs<G, M, RW, S, CW> = RestoreChangelogsStep<G, M, RW, S, CW>;
+        type ConvertInherited<G, M, RW, S, CW> = ConvertInheritedVersionsStep<G, M, RW, S, CW>;
         type WriteManifests<G, M, RW, S, CW> = WriteManifestVersionsStep<G, M, RW, S, CW>;
         type WriteVersionTracking<G, M, RW, S, CW> = WriteVersionTrackingStep<G, M, RW, S, CW>;
         type UpdateDeps<G, M, RW, S, CW> = UpdateDependencyVersionsStep<G, M, RW, S, CW>;
@@ -504,6 +509,7 @@ where
 
         let saga = SagaBuilder::new()
             .first_step(RestoreChangelogs::<G, M, RW, S, C>::new())
+            .then(ConvertInherited::<G, M, RW, S, C>::new())
             .then(WriteManifests::<G, M, RW, S, C>::new())
             .then(WriteVersionTracking::<G, M, RW, S, C>::new())
             .then(UpdateDeps::<G, M, RW, S, C>::new())
@@ -549,6 +555,24 @@ impl<P, RW, M, C, G, S> ReleaseOperation<P, RW, M, C, G, S> {
     pub(crate) fn git_provider(&self) -> &G {
         &self.git_provider
     }
+}
+
+fn collect_workspace_version_conversion(
+    packages: &[PackageInfo],
+    inherited: &[String],
+) -> Option<WorkspaceVersionConversion> {
+    let inheriting: Vec<&PackageInfo> = packages
+        .iter()
+        .filter(|pkg| inherited.contains(pkg.name()))
+        .collect();
+    let workspace_version = inheriting.first()?.version().clone();
+    Some(WorkspaceVersionConversion {
+        workspace_version,
+        inheriting_manifests: inheriting
+            .iter()
+            .map(|pkg| pkg.path().join(CARGO_MANIFEST_FILENAME))
+            .collect(),
+    })
 }
 
 fn populate_dependency_update_entries(
@@ -940,6 +964,60 @@ mod tests {
             panic!("expected Executed outcome");
         };
 
+        assert!(
+            manifest_writer.workspace_version_removed(),
+            "workspace version should be removed"
+        );
+    }
+
+    #[test]
+    fn converts_unreleased_inherited_packages_when_converting() {
+        use std::sync::Arc;
+
+        let project_provider =
+            MockProjectProvider::workspace(vec![("crate-a", "1.0.0"), ("crate-b", "1.0.0")]);
+        let changeset = make_changeset("crate-a", BumpType::Minor, "Add feature");
+        let changeset_reader = MockChangesetReader::new()
+            .with_changeset(PathBuf::from(".changeset/changesets/feature.md"), changeset);
+        let released_manifest = PathBuf::from("/mock/workspace/crates/crate-a/Cargo.toml");
+        let unreleased_manifest = PathBuf::from("/mock/workspace/crates/crate-b/Cargo.toml");
+        let manifest_writer = Arc::new(
+            MockManifestWriter::new()
+                .with_inherited(vec![released_manifest.clone(), unreleased_manifest.clone()]),
+        );
+
+        let operation = ReleaseOperation::new(
+            project_provider,
+            changeset_reader,
+            Arc::clone(&manifest_writer),
+            MockChangelogWriter::new(),
+            MockGitProvider::new(),
+            MockReleaseStateIO::new(),
+        );
+        let input = ReleaseInputBuilder::default()
+            .convert_inherited(true)
+            .no_commit(true)
+            .no_tags(true)
+            .keep_changesets(true)
+            .build()
+            .expect("all fields have defaults");
+
+        let ReleaseOutcome::Executed(_) = operation
+            .execute(Path::new("/any"), &input)
+            .expect("execute failed")
+        else {
+            panic!("expected Executed outcome");
+        };
+
+        let written = manifest_writer.written_versions();
+        assert!(
+            written.contains(&(unreleased_manifest, "1.0.0".parse().expect("valid version"))),
+            "unreleased crate-b should get the workspace version, got {written:?}"
+        );
+        assert!(
+            written.contains(&(released_manifest, "1.1.0".parse().expect("valid version"))),
+            "released crate-a should get its new version, got {written:?}"
+        );
         assert!(
             manifest_writer.workspace_version_removed(),
             "workspace version should be removed"
