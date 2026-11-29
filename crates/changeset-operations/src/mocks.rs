@@ -25,8 +25,8 @@ use crate::traits::{
     ExternalManifestVersionReader, ExternalManifestVersionWriter, FilteringSettingsInput,
     GitCommitProvider, GitDiffProvider, GitSettingsInput, GitStagingProvider, GitStatusProvider,
     GitTagProvider, GitWorkdirDiffProvider, GraduationAction, GraduationInteractionProvider,
-    InheritedVersionChecker, InheritedVersionWriter, InitInteractionProvider, InteractionProvider,
-    LockfileUpdater, ManifestDependencyWriter, ManifestMetadataWriter, ManifestVersionWriter,
+    InheritedVersionChecker, InitInteractionProvider, InteractionProvider, LockfileUpdater,
+    ManifestDependencyWriter, ManifestMetadataWriter, ManifestSnapshotIO, ManifestVersionWriter,
     MenuSelection, PackageSelection, PrereleaseAction, PrereleaseInteractionProvider,
     ProjectContext, ProjectDiscoverer, ReleaseStateIO, VersionSettingsInput,
     VersionTrackingDependencyWriter, WorkspaceVersionManager,
@@ -914,7 +914,10 @@ struct MockManifestState {
     dependency_update_returns_true: bool,
     removed_workspace_version: bool,
     workspace_version: Option<Version>,
-    inherited_restored: Vec<PathBuf>,
+    manifest_contents: HashMap<PathBuf, Vec<u8>>,
+    restored_manifests: Vec<(PathBuf, Vec<u8>)>,
+    write_version_failures: HashSet<PathBuf>,
+    restore_manifest_failures: HashSet<PathBuf>,
     written_metadata: Vec<(PathBuf, MetadataSection, InitConfig)>,
     lockfile_content: Option<Vec<u8>>,
     lockfile_restored: Option<Vec<u8>>,
@@ -939,7 +942,10 @@ impl MockManifestWriter {
                 dependency_update_returns_true: false,
                 removed_workspace_version: false,
                 workspace_version: None,
-                inherited_restored: Vec::new(),
+                manifest_contents: HashMap::new(),
+                restored_manifests: Vec::new(),
+                write_version_failures: HashSet::new(),
+                restore_manifest_failures: HashSet::new(),
                 written_metadata: Vec::new(),
                 lockfile_content: None,
                 lockfile_restored: None,
@@ -1025,11 +1031,41 @@ impl MockManifestWriter {
     }
 
     #[must_use]
-    pub fn inherited_restored(&self) -> Vec<PathBuf> {
+    pub fn with_manifest_content(self, path: PathBuf, content: Vec<u8>) -> Self {
         self.state
             .lock()
             .expect("lock poisoned")
-            .inherited_restored
+            .manifest_contents
+            .insert(path, content);
+        self
+    }
+
+    #[must_use]
+    pub fn with_write_version_failure(self, path: PathBuf) -> Self {
+        self.state
+            .lock()
+            .expect("lock poisoned")
+            .write_version_failures
+            .insert(path);
+        self
+    }
+
+    #[must_use]
+    pub fn with_restore_manifest_failure(self, path: PathBuf) -> Self {
+        self.state
+            .lock()
+            .expect("lock poisoned")
+            .restore_manifest_failures
+            .insert(path);
+        self
+    }
+
+    #[must_use]
+    pub fn restored_manifests(&self) -> Vec<(PathBuf, Vec<u8>)> {
+        self.state
+            .lock()
+            .expect("lock poisoned")
+            .restored_manifests
             .clone()
     }
 
@@ -1095,9 +1131,13 @@ impl InheritedVersionChecker for MockManifestWriter {
 
 impl ManifestVersionWriter for MockManifestWriter {
     fn write_version(&self, manifest_path: &Path, new_version: &Version) -> Result<()> {
-        self.state
-            .lock()
-            .expect("lock poisoned")
+        let mut state = self.state.lock().expect("lock poisoned");
+        if state.write_version_failures.contains(manifest_path) {
+            return Err(crate::OperationError::Io(std::io::Error::other(
+                "mock write version failure",
+            )));
+        }
+        state
             .written_versions
             .push((manifest_path.to_path_buf(), new_version.clone()));
         Ok(())
@@ -1153,13 +1193,28 @@ impl WorkspaceVersionManager for MockManifestWriter {
     }
 }
 
-impl InheritedVersionWriter for MockManifestWriter {
-    fn write_inherited_version(&self, manifest_path: &Path) -> Result<()> {
-        self.state
+impl ManifestSnapshotIO for MockManifestWriter {
+    fn read_manifest(&self, manifest_path: &Path) -> Result<Vec<u8>> {
+        Ok(self
+            .state
             .lock()
             .expect("lock poisoned")
-            .inherited_restored
-            .push(manifest_path.to_path_buf());
+            .manifest_contents
+            .get(manifest_path)
+            .cloned()
+            .unwrap_or_default())
+    }
+
+    fn restore_manifest(&self, manifest_path: &Path, content: &[u8]) -> Result<()> {
+        let mut state = self.state.lock().expect("lock poisoned");
+        if state.restore_manifest_failures.contains(manifest_path) {
+            return Err(crate::OperationError::Io(std::io::Error::other(
+                "mock restore manifest failure",
+            )));
+        }
+        state
+            .restored_manifests
+            .push((manifest_path.to_path_buf(), content.to_vec()));
         Ok(())
     }
 }
@@ -1308,8 +1363,9 @@ impl_arc_delegation! {
 }
 
 impl_arc_delegation! {
-    impl InheritedVersionWriter for Arc<MockManifestWriter> {
-        fn write_inherited_version(&self, manifest_path: &Path) -> Result<()>;
+    impl ManifestSnapshotIO for Arc<MockManifestWriter> {
+        fn read_manifest(&self, manifest_path: &Path) -> Result<Vec<u8>>;
+        fn restore_manifest(&self, manifest_path: &Path, content: &[u8]) -> Result<()>;
     }
 }
 

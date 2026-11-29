@@ -117,6 +117,44 @@ edition = "2021"
     dir
 }
 
+fn create_workspace_with_inheriting_root_package() -> TempDir {
+    let dir = TempDir::new().expect("create temp dir");
+
+    fs::write(
+        dir.path().join("Cargo.toml"),
+        r#"[workspace]
+members = ["crates/*"]
+resolver = "2"
+
+[workspace.package]
+version = "1.0.0"
+edition = "2021"
+
+[package]
+name = "root-crate"
+version.workspace = true
+edition.workspace = true
+"#,
+    )
+    .expect("write root Cargo.toml");
+    fs::create_dir_all(dir.path().join("src")).expect("create root src dir");
+    fs::write(dir.path().join("src/lib.rs"), "").expect("write lib.rs");
+
+    let crate_dir = dir.path().join("crates/crate-a");
+    fs::create_dir_all(crate_dir.join("src")).expect("create crate-a dir");
+    fs::write(
+        crate_dir.join("Cargo.toml"),
+        "[package]\nname = \"crate-a\"\nversion = { workspace = true }\nedition.workspace = true\n",
+    )
+    .expect("write crate-a Cargo.toml");
+    fs::write(crate_dir.join("src/lib.rs"), "").expect("write lib.rs");
+
+    fs::create_dir_all(dir.path().join(".changeset/changesets"))
+        .expect("create .changeset/changesets dir");
+
+    dir
+}
+
 fn init_git_repo(dir: &TempDir) {
     Command::new("git")
         .args(["init"])
@@ -446,6 +484,48 @@ fn system_test_inherited_versions_restored_on_tag_conflict() {
         root_content.contains(r#"version = "1.0.0""#),
         "workspace.package.version should be restored: {root_content}"
     );
+}
+
+#[test]
+fn system_test_root_package_inherited_version_restored_on_tag_conflict() {
+    let dir = create_workspace_with_inheriting_root_package();
+    init_git_repo(&dir);
+    git_add_all(&dir);
+    git_commit(&dir, "Initial commit");
+
+    write_changeset(&dir, "fix.md", "root-crate", "patch", "Fix a bug");
+    git_add_all(&dir);
+    git_commit(&dir, "Add changeset");
+
+    create_tag(&dir, "root-crate@v1.0.1");
+
+    let manifest_paths = [
+        dir.path().join("Cargo.toml"),
+        dir.path().join("crates/crate-a/Cargo.toml"),
+    ];
+    let original_manifests: Vec<Vec<u8>> = manifest_paths
+        .iter()
+        .map(|path| fs::read(path).expect("read manifest"))
+        .collect();
+
+    let input = ReleaseInputBuilder::default()
+        .convert_inherited(true)
+        .build()
+        .expect("all fields have defaults");
+    let result = run_release_with_input(&dir, &input);
+
+    assert!(
+        matches!(result, Err(OperationError::SagaFailed { .. })),
+        "release should fail due to tag conflict with a complete rollback, got {result:?}"
+    );
+    for (path, original) in manifest_paths.iter().zip(&original_manifests) {
+        assert_eq!(
+            fs::read(path).expect("read manifest"),
+            *original,
+            "{} should be restored byte for byte",
+            path.display()
+        );
+    }
 }
 
 #[test]

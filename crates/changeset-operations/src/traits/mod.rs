@@ -36,7 +36,7 @@ pub use manage_interaction::{
 };
 pub use manifest_writer::{
     ExternalManifestVersionReader, ExternalManifestVersionWriter, FullManifestWriter,
-    InheritedVersionWriter, LockfileUpdater, ManifestDependencyWriter, ManifestMetadataWriter,
+    LockfileUpdater, ManifestDependencyWriter, ManifestMetadataWriter, ManifestSnapshotIO,
     ManifestVersionWriter, WorkspaceVersionManager,
 };
 pub use project::{

@@ -3,21 +3,23 @@ use std::path::Path;
 
 use changeset_core::CARGO_MANIFEST_FILENAME;
 use changeset_saga::SagaStep;
+use semver::Version;
 use tracing::debug;
 
 use super::context::ReleaseSagaContext;
 use super::saga_data::{
-    DependencyUpdate, ManifestUpdate, ReleaseSagaData, VersionTrackingWriteRecord,
+    DependencyUpdate, InheritingManifest, ManifestUpdate, ReleaseSagaData,
+    VersionTrackingWriteRecord,
 };
 use super::tag_naming::ReleaseTagNamer;
 use super::{CommitResult, TagResult};
-use crate::OperationError;
 use crate::traits::{
     ChangelogWriter, ChangesetReader, ChangesetWriter, ExternalManifestVersionReader,
     ExternalManifestVersionWriter, GitCommitProvider, GitStagingProvider, GitTagProvider,
-    InheritedVersionWriter, LockfileUpdater, ManifestDependencyWriter, ManifestVersionWriter,
+    LockfileUpdater, ManifestDependencyWriter, ManifestSnapshotIO, ManifestVersionWriter,
     ReleaseStateIO, WorkspaceVersionManager,
 };
+use crate::{ManifestRestoreFailure, OperationError};
 
 macro_rules! saga_step_struct {
     ($name:ident) => {
@@ -47,7 +49,7 @@ saga_step_struct!(ConvertInheritedVersionsStep);
 impl<G, M, RW, S, C> SagaStep for ConvertInheritedVersionsStep<G, M, RW, S, C>
 where
     G: Send + Sync,
-    M: ManifestVersionWriter + InheritedVersionWriter,
+    M: ManifestVersionWriter + ManifestSnapshotIO,
     RW: Send + Sync,
     S: Send + Sync,
     C: Send + Sync,
@@ -67,16 +69,19 @@ where
         input: Self::Input,
     ) -> Result<Self::Output, Self::Error> {
         if let Some(conversion) = &input.workspace_version_conversion {
-            for manifest_path in &conversion.inheriting_manifests {
-                ctx.manifest_writer()
-                    .write_version(manifest_path, &conversion.workspace_version)?;
-                ctx.manifest_writer()
-                    .verify_version(manifest_path, &conversion.workspace_version)?;
-                debug!(
-                    manifest = %manifest_path.display(),
-                    version = %conversion.workspace_version,
-                    "converted inherited version to explicit version"
-                );
+            for (index, manifest) in conversion.inheriting_manifests.iter().enumerate() {
+                if let Err(error) = convert_inherited_version(
+                    ctx.manifest_writer(),
+                    &manifest.manifest_path,
+                    &conversion.workspace_version,
+                ) {
+                    let attempted = &conversion.inheriting_manifests[..=index];
+                    return Err(roll_back_conversion(
+                        ctx.manifest_writer(),
+                        attempted,
+                        error,
+                    ));
+                }
             }
         }
         Ok(input)
@@ -86,11 +91,12 @@ where
         if let Some(conversion) = &input.workspace_version_conversion {
             debug!(
                 count = conversion.inheriting_manifests.len(),
-                "restoring inherited workspace versions"
+                "restoring inheriting manifests from snapshots"
             );
-            for manifest_path in &conversion.inheriting_manifests {
-                ctx.manifest_writer()
-                    .write_inherited_version(manifest_path)?;
+            let failures =
+                restore_manifest_snapshots(ctx.manifest_writer(), &conversion.inheriting_manifests);
+            if !failures.is_empty() {
+                return Err(OperationError::ManifestRestoreFailed { failures });
             }
         }
         Ok(())
@@ -738,7 +744,12 @@ where
 
         if let Some(conversion) = &input.workspace_version_conversion {
             files.push(input.root_manifest_path().clone());
-            files.extend(conversion.inheriting_manifests.iter().cloned());
+            files.extend(
+                conversion
+                    .inheriting_manifests
+                    .iter()
+                    .map(|manifest| manifest.manifest_path.clone()),
+            );
         }
 
         for update in input.changelog_updates() {
@@ -1094,6 +1105,55 @@ where
     }
 }
 
+fn convert_inherited_version(
+    writer: &impl ManifestVersionWriter,
+    manifest_path: &Path,
+    workspace_version: &Version,
+) -> Result<(), OperationError> {
+    writer.write_version(manifest_path, workspace_version)?;
+    writer.verify_version(manifest_path, workspace_version)?;
+    debug!(
+        manifest = %manifest_path.display(),
+        version = %workspace_version,
+        "converted inherited version to explicit version"
+    );
+    Ok(())
+}
+
+fn roll_back_conversion(
+    writer: &impl ManifestSnapshotIO,
+    attempted: &[InheritingManifest],
+    error: OperationError,
+) -> OperationError {
+    let restore_failures = restore_manifest_snapshots(writer, attempted);
+    if restore_failures.is_empty() {
+        error
+    } else {
+        OperationError::InheritedVersionConversionRollbackFailed {
+            source: Box::new(error),
+            restore_failures,
+        }
+    }
+}
+
+fn restore_manifest_snapshots(
+    writer: &impl ManifestSnapshotIO,
+    manifests: &[InheritingManifest],
+) -> Vec<ManifestRestoreFailure> {
+    manifests
+        .iter()
+        .filter_map(|manifest| {
+            writer
+                .restore_manifest(&manifest.manifest_path, &manifest.original_content)
+                .err()
+                .map(|error| ManifestRestoreFailure {
+                    manifest_path: manifest.manifest_path.clone(),
+                    error: Box::new(error),
+                })
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
@@ -1114,6 +1174,7 @@ mod tests {
     };
     use crate::operations::release::tag_naming::{CratePrefixedTagNamer, VersionOnlyTagNamer};
     use crate::operations::release::types::{GitOptions, ReleaseClassification};
+    use crate::providers::FileSystemManifestWriter;
     use crate::types::PackageVersion;
 
     type TestContext = ReleaseSagaContext<
@@ -1187,14 +1248,37 @@ mod tests {
         MockChangelogWriter,
     >;
 
+    const PKG_A_MANIFEST: &str = "/mock/project/crates/pkg-a/Cargo.toml";
+    const PKG_B_MANIFEST: &str = "/mock/project/crates/pkg-b/Cargo.toml";
+
+    fn make_test_snapshot(manifest_path: &str) -> InheritingManifest {
+        InheritingManifest {
+            manifest_path: PathBuf::from(manifest_path),
+            original_content: format!("original {manifest_path}").into_bytes(),
+        }
+    }
+
     fn make_test_conversion(workspace_version: &str) -> WorkspaceVersionConversion {
         WorkspaceVersionConversion {
             workspace_version: workspace_version.parse().expect("valid version"),
             inheriting_manifests: vec![
-                PathBuf::from("/mock/project/crates/pkg-a/Cargo.toml"),
-                PathBuf::from("/mock/project/crates/pkg-b/Cargo.toml"),
+                make_test_snapshot(PKG_A_MANIFEST),
+                make_test_snapshot(PKG_B_MANIFEST),
             ],
         }
+    }
+
+    fn snapshot_entries(conversion: &WorkspaceVersionConversion) -> Vec<(PathBuf, Vec<u8>)> {
+        conversion
+            .inheriting_manifests
+            .iter()
+            .map(|manifest| {
+                (
+                    manifest.manifest_path.clone(),
+                    manifest.original_content.clone(),
+                )
+            })
+            .collect()
     }
 
     #[test]
@@ -1217,16 +1301,11 @@ mod tests {
         assert_eq!(
             manifest_writer.written_versions(),
             vec![
-                (
-                    PathBuf::from("/mock/project/crates/pkg-a/Cargo.toml"),
-                    expected_version.clone()
-                ),
-                (
-                    PathBuf::from("/mock/project/crates/pkg-b/Cargo.toml"),
-                    expected_version
-                ),
+                (PathBuf::from(PKG_A_MANIFEST), expected_version.clone()),
+                (PathBuf::from(PKG_B_MANIFEST), expected_version),
             ]
         );
+        assert!(manifest_writer.restored_manifests().is_empty());
 
         Ok(())
     }
@@ -1246,13 +1325,47 @@ mod tests {
         SagaStep::compensate(&step, &ctx, result)?;
 
         assert!(manifest_writer.written_versions().is_empty());
-        assert!(manifest_writer.inherited_restored().is_empty());
+        assert!(manifest_writer.restored_manifests().is_empty());
 
         Ok(())
     }
 
     #[test]
-    fn convert_inherited_versions_compensation_restores_inheritance() -> anyhow::Result<()> {
+    fn convert_inherited_versions_restores_converted_manifests_when_a_later_manifest_fails()
+    -> anyhow::Result<()> {
+        let manifest_writer = Arc::new(
+            MockManifestWriter::new().with_write_version_failure(PathBuf::from(PKG_B_MANIFEST)),
+        );
+        let ctx = make_test_context(
+            Arc::new(MockGitProvider::new()),
+            Arc::clone(&manifest_writer),
+            Arc::new(MockChangesetReader::new()),
+            Arc::new(MockReleaseStateIO::new()),
+        );
+        let step = TestConvertInheritedStep::new();
+        let conversion = make_test_conversion("1.0.0");
+        let input = make_test_data().with_workspace_version_conversion(Some(conversion.clone()));
+
+        let result = SagaStep::execute(&step, &ctx, input);
+
+        assert!(
+            matches!(result, Err(OperationError::Io(_))),
+            "the write failure should surface unchanged, got {result:?}"
+        );
+        assert_eq!(
+            manifest_writer.written_versions(),
+            vec![(PathBuf::from(PKG_A_MANIFEST), "1.0.0".parse()?)]
+        );
+        assert_eq!(
+            manifest_writer.restored_manifests(),
+            snapshot_entries(&conversion)
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn convert_inherited_versions_compensation_restores_manifest_snapshots() -> anyhow::Result<()> {
         let manifest_writer = Arc::new(MockManifestWriter::new());
         let ctx = make_test_context(
             Arc::new(MockGitProvider::new()),
@@ -1261,18 +1374,89 @@ mod tests {
             Arc::new(MockReleaseStateIO::new()),
         );
         let step = TestConvertInheritedStep::new();
-        let input =
-            make_test_data().with_workspace_version_conversion(Some(make_test_conversion("1.0.0")));
+        let conversion = make_test_conversion("1.0.0");
+        let input = make_test_data().with_workspace_version_conversion(Some(conversion.clone()));
 
         SagaStep::compensate(&step, &ctx, input)?;
 
         assert_eq!(
-            manifest_writer.inherited_restored(),
-            vec![
-                PathBuf::from("/mock/project/crates/pkg-a/Cargo.toml"),
-                PathBuf::from("/mock/project/crates/pkg-b/Cargo.toml"),
-            ]
+            manifest_writer.restored_manifests(),
+            snapshot_entries(&conversion)
         );
+
+        Ok(())
+    }
+
+    #[test]
+    fn convert_inherited_versions_compensation_restores_remaining_manifests_after_a_failed_restore()
+    {
+        let manifest_writer = Arc::new(
+            MockManifestWriter::new().with_restore_manifest_failure(PathBuf::from(PKG_A_MANIFEST)),
+        );
+        let ctx = make_test_context(
+            Arc::new(MockGitProvider::new()),
+            Arc::clone(&manifest_writer),
+            Arc::new(MockChangesetReader::new()),
+            Arc::new(MockReleaseStateIO::new()),
+        );
+        let step = TestConvertInheritedStep::new();
+        let conversion = make_test_conversion("1.0.0");
+        let input = make_test_data().with_workspace_version_conversion(Some(conversion.clone()));
+
+        let result = SagaStep::compensate(&step, &ctx, input);
+
+        let Err(OperationError::ManifestRestoreFailed { failures }) = result else {
+            panic!("expected ManifestRestoreFailed, got {result:?}");
+        };
+        let failed_paths: Vec<_> = failures.iter().map(|f| f.manifest_path.clone()).collect();
+        assert_eq!(failed_paths, vec![PathBuf::from(PKG_A_MANIFEST)]);
+        assert_eq!(
+            manifest_writer.restored_manifests(),
+            snapshot_entries(&conversion)[1..].to_vec()
+        );
+    }
+
+    #[test]
+    fn convert_inherited_versions_rollback_restores_inline_table_inheritance_byte_identically()
+    -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let manifest_path = dir.path().join(CARGO_MANIFEST_FILENAME);
+        let original = "[package]\nname = \"pkg-a\"\nversion = { workspace = true } # inherited\nedition = \"2021\"\n";
+        std::fs::write(&manifest_path, original)?;
+        let manifest_writer = Arc::new(FileSystemManifestWriter::new());
+        let conversion = WorkspaceVersionConversion {
+            workspace_version: "1.0.0".parse()?,
+            inheriting_manifests: vec![InheritingManifest {
+                original_content: manifest_writer.read_manifest(&manifest_path)?,
+                manifest_path: manifest_path.clone(),
+            }],
+        };
+        let ctx = ReleaseSagaContext::new(
+            dir.path().to_path_buf(),
+            Arc::new(MockGitProvider::new()),
+            manifest_writer,
+            Arc::new(MockChangesetReader::new()),
+            Arc::new(MockReleaseStateIO::new()),
+            Arc::new(MockChangelogWriter::new()),
+        );
+        let step: ConvertInheritedVersionsStep<
+            MockGitProvider,
+            FileSystemManifestWriter,
+            MockChangesetReader,
+            MockReleaseStateIO,
+            MockChangelogWriter,
+        > = ConvertInheritedVersionsStep::new();
+        let input = make_test_data().with_workspace_version_conversion(Some(conversion));
+
+        SagaStep::execute(&step, &ctx, input.clone())?;
+        let converted = std::fs::read_to_string(&manifest_path)?;
+        assert!(
+            converted.contains(r#"version = "1.0.0""#),
+            "execute should write an explicit version: {converted}"
+        );
+        SagaStep::compensate(&step, &ctx, input)?;
+
+        assert_eq!(std::fs::read_to_string(&manifest_path)?, original);
 
         Ok(())
     }

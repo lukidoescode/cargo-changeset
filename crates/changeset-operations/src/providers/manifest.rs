@@ -2,7 +2,7 @@ use std::path::Path;
 use std::process::Command;
 
 use changeset_core::{AdditionalPackageDeclaration, ManifestFormat};
-use changeset_manifest::{AdditionalPackageUpdate, InitConfig, MetadataSection};
+use changeset_manifest::{AdditionalPackageUpdate, InitConfig, ManifestError, MetadataSection};
 use semver::Version;
 
 use crate::Result;
@@ -11,8 +11,8 @@ use changeset_core::VersionTrackingDependency;
 
 use crate::traits::{
     AdditionalPackageConfigWriter, ExternalManifestVersionReader, ExternalManifestVersionWriter,
-    InheritedVersionChecker, InheritedVersionWriter, LockfileUpdater, ManifestDependencyWriter,
-    ManifestMetadataWriter, ManifestVersionWriter, VersionTrackingDependencyWriter,
+    InheritedVersionChecker, LockfileUpdater, ManifestDependencyWriter, ManifestMetadataWriter,
+    ManifestSnapshotIO, ManifestVersionWriter, VersionTrackingDependencyWriter,
     WorkspaceVersionManager,
 };
 
@@ -86,9 +86,21 @@ impl WorkspaceVersionManager for FileSystemManifestWriter {
     }
 }
 
-impl InheritedVersionWriter for FileSystemManifestWriter {
-    fn write_inherited_version(&self, manifest_path: &Path) -> Result<()> {
-        Ok(changeset_manifest::write_inherited_version(manifest_path)?)
+impl ManifestSnapshotIO for FileSystemManifestWriter {
+    fn read_manifest(&self, manifest_path: &Path) -> Result<Vec<u8>> {
+        let content = std::fs::read(manifest_path).map_err(|source| ManifestError::Read {
+            path: manifest_path.to_path_buf(),
+            source,
+        })?;
+        Ok(content)
+    }
+
+    fn restore_manifest(&self, manifest_path: &Path, content: &[u8]) -> Result<()> {
+        std::fs::write(manifest_path, content).map_err(|source| ManifestError::Write {
+            path: manifest_path.to_path_buf(),
+            source,
+        })?;
+        Ok(())
     }
 }
 

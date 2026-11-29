@@ -14,6 +14,15 @@ pub struct CompensationFailure {
     pub error: Box<OperationError>,
 }
 
+/// A manifest that could not be restored to its snapshot during rollback.
+#[derive(Debug)]
+pub struct ManifestRestoreFailure {
+    /// Path of the manifest that was left modified.
+    pub manifest_path: PathBuf,
+    /// The error that occurred while restoring the manifest.
+    pub error: Box<OperationError>,
+}
+
 #[derive(Debug, Error)]
 pub enum OperationError {
     #[error(transparent)]
@@ -160,6 +169,21 @@ pub enum OperationError {
     #[error("release validation failed")]
     ValidationFailed(#[from] crate::operations::ValidationErrors),
 
+    #[error("failed to restore manifest(s): {}", join_manifest_paths(failures))]
+    ManifestRestoreFailed {
+        failures: Vec<ManifestRestoreFailure>,
+    },
+
+    #[error(
+        "converting inherited versions failed and manifest(s) could not be restored: {}",
+        join_manifest_paths(restore_failures)
+    )]
+    InheritedVersionConversionRollbackFailed {
+        #[source]
+        source: Box<OperationError>,
+        restore_failures: Vec<ManifestRestoreFailure>,
+    },
+
     #[error("failed to delete {} tag(s) during compensation: {}", failed_tags.len(), failed_tags.join(", "))]
     TagDeletionFailed { failed_tags: Vec<String> },
 
@@ -296,6 +320,14 @@ pub fn parse_prerelease_tag(tag: &str) -> Result<changeset_core::PrereleaseSpec>
         })
 }
 
+fn join_manifest_paths(failures: &[ManifestRestoreFailure]) -> String {
+    failures
+        .iter()
+        .map(|failure| failure.manifest_path.display().to_string())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -369,6 +401,22 @@ mod tests {
             name: "missing-chart".to_string(),
         };
         assert!(err.to_string().contains("missing-chart"));
+    }
+
+    #[test]
+    fn manifest_restore_failed_error_lists_every_manifest_path() {
+        let failure = |path: &str| ManifestRestoreFailure {
+            manifest_path: PathBuf::from(path),
+            error: Box::new(OperationError::Cancelled),
+        };
+        let err = OperationError::ManifestRestoreFailed {
+            failures: vec![failure("/ws/a/Cargo.toml"), failure("/ws/b/Cargo.toml")],
+        };
+
+        let msg = err.to_string();
+
+        assert!(msg.contains("/ws/a/Cargo.toml"));
+        assert!(msg.contains("/ws/b/Cargo.toml"));
     }
 
     #[test]

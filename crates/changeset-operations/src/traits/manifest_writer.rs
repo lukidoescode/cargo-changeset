@@ -11,7 +11,7 @@ pub trait FullManifestWriter:
     ManifestVersionWriter
     + ManifestDependencyWriter
     + WorkspaceVersionManager
-    + InheritedVersionWriter
+    + ManifestSnapshotIO
     + InheritedVersionChecker
     + LockfileUpdater
 {
@@ -20,7 +20,7 @@ impl<
     T: ManifestVersionWriter
         + ManifestDependencyWriter
         + WorkspaceVersionManager
-        + InheritedVersionWriter
+        + ManifestSnapshotIO
         + InheritedVersionChecker
         + LockfileUpdater,
 > FullManifestWriter for T
@@ -70,13 +70,21 @@ pub trait WorkspaceVersionManager: Send + Sync {
     fn write_workspace_version(&self, manifest_path: &Path, version: &Version) -> Result<()>;
 }
 
-pub trait InheritedVersionWriter: Send + Sync {
-    /// Makes the package at `manifest_path` inherit `workspace.package.version`.
+pub trait ManifestSnapshotIO: Send + Sync {
+    /// Returns the exact bytes of the manifest at `manifest_path`, so that
+    /// [`ManifestSnapshotIO::restore_manifest`] can later undo any edit.
+    ///
+    /// # Errors
+    ///
+    /// Propagates manifest read errors.
+    fn read_manifest(&self, manifest_path: &Path) -> Result<Vec<u8>>;
+
+    /// Overwrites the manifest at `manifest_path` with `content`.
     ///
     /// # Errors
     ///
     /// Propagates manifest write errors.
-    fn write_inherited_version(&self, manifest_path: &Path) -> Result<()>;
+    fn restore_manifest(&self, manifest_path: &Path, content: &[u8]) -> Result<()>;
 }
 
 pub trait LockfileUpdater: Send + Sync {

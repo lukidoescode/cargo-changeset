@@ -12,5 +12,7 @@ pub mod verification;
 #[allow(clippy::missing_panics_doc)]
 pub mod mocks;
 
-pub use error::{CompensationFailure, OperationError, Result, parse_prerelease_tag};
+pub use error::{
+    CompensationFailure, ManifestRestoreFailure, OperationError, Result, parse_prerelease_tag,
+};
 pub use loaded_project::LoadedProject;

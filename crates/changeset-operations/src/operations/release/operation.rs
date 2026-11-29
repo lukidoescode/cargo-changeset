@@ -10,8 +10,8 @@ use indexmap::IndexMap;
 use super::classifiers::{self, EarlyReturnDecision};
 use super::context::ReleaseSagaContext;
 use super::saga_data::{
-    AdditionalManifestInfo, ReleaseSagaData, SagaReleaseOptions, VersionTrackingWrite,
-    WorkspaceVersionConversion,
+    AdditionalManifestInfo, InheritingManifest, ReleaseSagaData, SagaReleaseOptions,
+    VersionTrackingWrite, WorkspaceVersionConversion,
 };
 use super::saga_steps::{
     ClearChangesetsConsumedStep, ConvertInheritedVersionsStep, CreateCommitStep, CreateTagsStep,
@@ -32,7 +32,7 @@ use crate::planner::VersionPlanner;
 use crate::traits::{
     AdditionalPackageDiscoverer, ChangelogWriter, ChangesetReader, ChangesetWriter,
     DependencyGraphProvider, ExternalManifestVersionReader, ExternalManifestVersionWriter,
-    FullGitProvider, FullManifestWriter, ReleaseStateIO,
+    FullGitProvider, FullManifestWriter, ManifestSnapshotIO, ReleaseStateIO,
 };
 use crate::types::PackageVersion;
 use crate::{LoadedProject, Result};
@@ -264,8 +264,11 @@ where
         self.validate_working_tree(project.root(), git_options.should_commit, input.dry_run())?;
         let inherited_packages =
             self.check_inherited_versions(project.packages(), input.convert_inherited())?;
-        let workspace_version_conversion =
-            collect_workspace_version_conversion(project.packages(), &inherited_packages);
+        let workspace_version_conversion = collect_workspace_version_conversion(
+            self.manifest_writer.as_ref(),
+            project.packages(),
+            &inherited_packages,
+        )?;
 
         Ok(PrepareResult::Ready(Box::new(ReleaseContext {
             loaded,
@@ -580,21 +583,33 @@ impl<P, RW, M, C, G, S> ReleaseOperation<P, RW, M, C, G, S> {
 }
 
 fn collect_workspace_version_conversion(
+    snapshots: &impl ManifestSnapshotIO,
     packages: &[PackageInfo],
     inherited: &[String],
-) -> Option<WorkspaceVersionConversion> {
+) -> Result<Option<WorkspaceVersionConversion>> {
     let inheriting: Vec<&PackageInfo> = packages
         .iter()
         .filter(|pkg| inherited.contains(pkg.name()))
         .collect();
-    let workspace_version = inheriting.first()?.version().clone();
-    Some(WorkspaceVersionConversion {
+    let Some(first) = inheriting.first() else {
+        return Ok(None);
+    };
+    let workspace_version = first.version().clone();
+    let inheriting_manifests = inheriting
+        .iter()
+        .map(|pkg| {
+            let manifest_path = pkg.path().join(CARGO_MANIFEST_FILENAME);
+            let original_content = snapshots.read_manifest(&manifest_path)?;
+            Ok(InheritingManifest {
+                manifest_path,
+                original_content,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(Some(WorkspaceVersionConversion {
         workspace_version,
-        inheriting_manifests: inheriting
-            .iter()
-            .map(|pkg| pkg.path().join(CARGO_MANIFEST_FILENAME))
-            .collect(),
-    })
+        inheriting_manifests,
+    }))
 }
 
 fn summarize_inherited_version_conversion(

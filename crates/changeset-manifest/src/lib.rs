@@ -30,6 +30,6 @@ pub use version_tracking_deps::{
     remove_version_tracking_dependency_from_crate,
 };
 pub use writer::{
-    remove_workspace_version, update_dependency_version, verify_version, write_inherited_version,
-    write_metadata_section, write_version, write_workspace_version,
+    remove_workspace_version, update_dependency_version, verify_version, write_metadata_section,
+    write_version, write_workspace_version,
 };

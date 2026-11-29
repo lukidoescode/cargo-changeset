@@ -1,4 +1,4 @@
 ---
 changeset-operations: major
 ---
-`FullManifestWriter` now also requires the new `InheritedVersionWriter` trait
+`FullManifestWriter` now also requires the new `ManifestSnapshotIO` trait
