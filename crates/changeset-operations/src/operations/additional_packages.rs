@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use changeset_core::{
     AdditionalPackageDeclaration, AdditionalPackageManifest, CARGO_MANIFEST_FILENAME,
@@ -8,12 +8,12 @@ use changeset_manifest::{AdditionalPackageUpdate, MetadataSection};
 use changeset_project::ProjectKind;
 use globset::GlobBuilder;
 
-use crate::Result;
 use crate::error::OperationError;
 use crate::traits::{
     AdditionalPackageConfigWriter, AdditionalPackageField, AdditionalPackageInteractionProvider,
-    ChangesetConfigLoader, MenuSelection, ProjectDiscoverer,
+    MenuSelection,
 };
+use crate::{LoadedProject, Result};
 
 pub struct AdditionalPackageAddInput {
     pub name: String,
@@ -48,67 +48,61 @@ pub struct AdditionalPackageSummaryData {
     pub manifest_format: ManifestFormat,
 }
 
-pub struct AdditionalPackageDirectAddOperation<P, W> {
-    project_provider: P,
+pub struct AdditionalPackageDirectAddOperation<W> {
     writer: W,
 }
 
-impl<P, W> AdditionalPackageDirectAddOperation<P, W>
+impl<W> AdditionalPackageDirectAddOperation<W>
 where
-    P: ProjectDiscoverer + ChangesetConfigLoader,
     W: AdditionalPackageConfigWriter,
 {
     #[must_use]
-    pub fn new(project_provider: P, writer: W) -> Self {
-        Self {
-            project_provider,
-            writer,
-        }
+    pub fn new(writer: W) -> Self {
+        Self { writer }
     }
 
     /// # Errors
     ///
-    /// Returns an error if the project cannot be discovered, configs cannot be loaded,
-    /// glob patterns are invalid, the manifest file does not exist, or the manifest
-    /// cannot be written.
+    /// Returns an error if the project is not a workspace, the package name is already
+    /// taken, glob patterns are invalid, the manifest file does not exist, or the
+    /// manifest cannot be written.
     pub fn execute(
         &self,
-        start_path: &Path,
+        loaded: &LoadedProject,
         input: AdditionalPackageAddInput,
     ) -> Result<Vec<AdditionalPackageEvent>> {
-        let project = self.project_provider.discover_project(start_path)?;
-        require_workspace(&project)?;
-        let (root_config, _) = self.project_provider.load_configs(&project)?;
-        write_additional_package(&self.writer, &project, &root_config, input)
+        let project = loaded.project();
+        require_workspace(project)?;
+        let root_config = loaded.root_config();
+        write_additional_package(&self.writer, project, root_config, input)
     }
 }
 
-pub struct AdditionalPackageDirectRemoveOperation<P, W> {
-    project_provider: P,
+pub struct AdditionalPackageDirectRemoveOperation<W> {
     writer: W,
 }
 
-impl<P, W> AdditionalPackageDirectRemoveOperation<P, W>
+impl<W> AdditionalPackageDirectRemoveOperation<W>
 where
-    P: ProjectDiscoverer + ChangesetConfigLoader,
     W: AdditionalPackageConfigWriter,
 {
     #[must_use]
-    pub fn new(project_provider: P, writer: W) -> Self {
-        Self {
-            project_provider,
-            writer,
-        }
+    pub fn new(writer: W) -> Self {
+        Self { writer }
     }
 
     /// # Errors
     ///
-    /// Returns an error if the project cannot be discovered, configs cannot be loaded,
+    /// Returns an error if the project is not a workspace, the package is not declared,
     /// or the manifest cannot be written.
-    pub fn execute(&self, start_path: &Path, name: &str) -> Result<Vec<AdditionalPackageEvent>> {
-        let project = self.project_provider.discover_project(start_path)?;
-        require_workspace(&project)?;
-        let (root_config, _) = self.project_provider.load_configs(&project)?;
+    pub fn execute(
+        &self,
+        loaded: &LoadedProject,
+        name: &str,
+    ) -> Result<Vec<AdditionalPackageEvent>> {
+        let project = loaded.project();
+        require_workspace(project)?;
+        let root_config = loaded.root_config();
 
         if !root_config
             .additional_packages()
@@ -120,7 +114,7 @@ where
             });
         }
 
-        let (manifest_path, section) = resolve_manifest_and_section(&project);
+        let (manifest_path, section) = resolve_manifest_and_section(project);
 
         self.writer
             .remove_additional_package(&manifest_path, section, name)?;
@@ -131,37 +125,32 @@ where
     }
 }
 
-pub struct AdditionalPackageDirectEditOperation<P, W> {
-    project_provider: P,
+pub struct AdditionalPackageDirectEditOperation<W> {
     writer: W,
 }
 
-impl<P, W> AdditionalPackageDirectEditOperation<P, W>
+impl<W> AdditionalPackageDirectEditOperation<W>
 where
-    P: ProjectDiscoverer + ChangesetConfigLoader,
     W: AdditionalPackageConfigWriter,
 {
     #[must_use]
-    pub fn new(project_provider: P, writer: W) -> Self {
-        Self {
-            project_provider,
-            writer,
-        }
+    pub fn new(writer: W) -> Self {
+        Self { writer }
     }
 
     /// # Errors
     ///
-    /// Returns an error if the project cannot be discovered, configs cannot be loaded,
+    /// Returns an error if the project is not a workspace, the package is not declared,
     /// glob patterns are invalid, the new manifest file path does not exist, or the
     /// manifest cannot be written.
     pub fn execute(
         &self,
-        start_path: &Path,
+        loaded: &LoadedProject,
         input: AdditionalPackageEditInput,
     ) -> Result<Vec<AdditionalPackageEvent>> {
-        let project = self.project_provider.discover_project(start_path)?;
-        require_workspace(&project)?;
-        let (root_config, _) = self.project_provider.load_configs(&project)?;
+        let project = loaded.project();
+        require_workspace(project)?;
+        let root_config = loaded.root_config();
 
         if !root_config
             .additional_packages()
@@ -184,7 +173,7 @@ where
             });
         }
 
-        let (manifest_path, section) = resolve_manifest_and_section(&project);
+        let (manifest_path, section) = resolve_manifest_and_section(project);
 
         let changed_fields = describe_updated_fields(&input.updates);
 
@@ -202,26 +191,22 @@ where
     }
 }
 
-pub struct AdditionalPackageListOperation<P> {
-    project_provider: P,
-}
+#[derive(Default)]
+pub struct AdditionalPackageListOperation;
 
-impl<P> AdditionalPackageListOperation<P>
-where
-    P: ProjectDiscoverer + ChangesetConfigLoader,
-{
+impl AdditionalPackageListOperation {
     #[must_use]
-    pub fn new(project_provider: P) -> Self {
-        Self { project_provider }
+    pub fn new() -> Self {
+        Self
     }
 
     /// # Errors
     ///
-    /// Returns an error if the project cannot be discovered or configs cannot be loaded.
-    pub fn execute(&self, start_path: &Path) -> Result<Vec<AdditionalPackageEvent>> {
-        let project = self.project_provider.discover_project(start_path)?;
-        require_workspace(&project)?;
-        let (root_config, _) = self.project_provider.load_configs(&project)?;
+    /// Returns an error if the project is not a workspace.
+    pub fn execute(&self, loaded: &LoadedProject) -> Result<Vec<AdditionalPackageEvent>> {
+        let project = loaded.project();
+        require_workspace(project)?;
+        let root_config = loaded.root_config();
 
         let packages = root_config.additional_packages();
 
@@ -243,22 +228,19 @@ where
     }
 }
 
-pub struct AdditionalPackageInteractiveAddOperation<P, W, I> {
-    project_provider: P,
+pub struct AdditionalPackageInteractiveAddOperation<W, I> {
     writer: W,
     interaction: I,
 }
 
-impl<P, W, I> AdditionalPackageInteractiveAddOperation<P, W, I>
+impl<W, I> AdditionalPackageInteractiveAddOperation<W, I>
 where
-    P: ProjectDiscoverer + ChangesetConfigLoader,
     W: AdditionalPackageConfigWriter,
     I: AdditionalPackageInteractionProvider,
 {
     #[must_use]
-    pub fn new(project_provider: P, writer: W, interaction: I) -> Self {
+    pub fn new(writer: W, interaction: I) -> Self {
         Self {
-            project_provider,
             writer,
             interaction,
         }
@@ -266,12 +248,13 @@ where
 
     /// # Errors
     ///
-    /// Returns an error if the project is not a workspace, any user prompt fails,
-    /// glob patterns are invalid, the manifest file does not exist, or the manifest
-    /// cannot be written.
-    pub fn execute(&self, start_path: &Path) -> Result<Vec<AdditionalPackageEvent>> {
-        let project = self.project_provider.discover_project(start_path)?;
-        require_workspace(&project)?;
+    /// Returns an error if the project is not a workspace, any user prompt fails, the
+    /// package name is already taken, glob patterns are invalid, the manifest file does
+    /// not exist, or the manifest cannot be written.
+    pub fn execute(&self, loaded: &LoadedProject) -> Result<Vec<AdditionalPackageEvent>> {
+        let project = loaded.project();
+        require_workspace(project)?;
+        let root_config = loaded.root_config();
 
         let name = self.interaction.prompt_package_name()?;
         let path = self.interaction.prompt_package_path()?;
@@ -280,11 +263,10 @@ where
         let manifest_format = self.interaction.prompt_manifest_format()?;
         let manifest_version_field_path = self.interaction.prompt_manifest_version_field_path()?;
 
-        let (root_config, _) = self.project_provider.load_configs(&project)?;
         write_additional_package(
             &self.writer,
-            &project,
-            &root_config,
+            project,
+            root_config,
             AdditionalPackageAddInput {
                 name,
                 path,
@@ -297,22 +279,19 @@ where
     }
 }
 
-pub struct AdditionalPackageInteractiveRemoveOperation<P, W, I> {
-    project_provider: P,
+pub struct AdditionalPackageInteractiveRemoveOperation<W, I> {
     writer: W,
     interaction: I,
 }
 
-impl<P, W, I> AdditionalPackageInteractiveRemoveOperation<P, W, I>
+impl<W, I> AdditionalPackageInteractiveRemoveOperation<W, I>
 where
-    P: ProjectDiscoverer + ChangesetConfigLoader,
     W: AdditionalPackageConfigWriter,
     I: AdditionalPackageInteractionProvider,
 {
     #[must_use]
-    pub fn new(project_provider: P, writer: W, interaction: I) -> Self {
+    pub fn new(writer: W, interaction: I) -> Self {
         Self {
-            project_provider,
             writer,
             interaction,
         }
@@ -320,12 +299,12 @@ where
 
     /// # Errors
     ///
-    /// Returns an error if the project cannot be discovered, configs cannot be loaded,
-    /// the selection prompt fails, or the manifest cannot be written.
-    pub fn execute(&self, start_path: &Path) -> Result<Vec<AdditionalPackageEvent>> {
-        let project = self.project_provider.discover_project(start_path)?;
-        require_workspace(&project)?;
-        let (root_config, _) = self.project_provider.load_configs(&project)?;
+    /// Returns an error if the project is not a workspace, the selection prompt fails,
+    /// or the manifest cannot be written.
+    pub fn execute(&self, loaded: &LoadedProject) -> Result<Vec<AdditionalPackageEvent>> {
+        let project = loaded.project();
+        require_workspace(project)?;
+        let root_config = loaded.root_config();
 
         let packages: Vec<&AdditionalPackageDeclaration> =
             root_config.additional_packages().iter().collect();
@@ -345,7 +324,7 @@ where
             return Ok(vec![]);
         }
 
-        let (manifest_path, section) = resolve_manifest_and_section(&project);
+        let (manifest_path, section) = resolve_manifest_and_section(project);
         self.writer
             .remove_additional_package(&manifest_path, section, &name)?;
 
@@ -353,22 +332,19 @@ where
     }
 }
 
-pub struct AdditionalPackageInteractiveEditOperation<P, W, I> {
-    project_provider: P,
+pub struct AdditionalPackageInteractiveEditOperation<W, I> {
     writer: W,
     interaction: I,
 }
 
-impl<P, W, I> AdditionalPackageInteractiveEditOperation<P, W, I>
+impl<W, I> AdditionalPackageInteractiveEditOperation<W, I>
 where
-    P: ProjectDiscoverer + ChangesetConfigLoader,
     W: AdditionalPackageConfigWriter,
     I: AdditionalPackageInteractionProvider,
 {
     #[must_use]
-    pub fn new(project_provider: P, writer: W, interaction: I) -> Self {
+    pub fn new(writer: W, interaction: I) -> Self {
         Self {
-            project_provider,
             writer,
             interaction,
         }
@@ -376,13 +352,12 @@ where
 
     /// # Errors
     ///
-    /// Returns an error if the project cannot be discovered, configs cannot be loaded,
-    /// any interactive prompt fails, glob patterns are invalid, or the manifest cannot
-    /// be written.
-    pub fn execute(&self, start_path: &Path) -> Result<Vec<AdditionalPackageEvent>> {
-        let project = self.project_provider.discover_project(start_path)?;
-        require_workspace(&project)?;
-        let (root_config, _) = self.project_provider.load_configs(&project)?;
+    /// Returns an error if the project is not a workspace, any interactive prompt fails,
+    /// glob patterns are invalid, or the manifest cannot be written.
+    pub fn execute(&self, loaded: &LoadedProject) -> Result<Vec<AdditionalPackageEvent>> {
+        let project = loaded.project();
+        require_workspace(project)?;
+        let root_config = loaded.root_config();
 
         let packages: Vec<&AdditionalPackageDeclaration> =
             root_config.additional_packages().iter().collect();
@@ -447,7 +422,7 @@ where
             return Ok(vec![]);
         }
 
-        let (manifest_path, section) = resolve_manifest_and_section(&project);
+        let (manifest_path, section) = resolve_manifest_and_section(project);
         self.writer
             .update_additional_package(&manifest_path, section, &name, &updates)?;
 
@@ -565,7 +540,7 @@ fn describe_updated_fields(updates: &AdditionalPackageUpdate) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     use changeset_core::{AdditionalPackageManifest, ManifestFormat, PackageInfo};
     use changeset_project::RootChangesetConfig;
@@ -606,10 +581,10 @@ mod tests {
     #[test]
     fn direct_add_succeeds_with_valid_input() {
         let (_dir, manifest_file) = make_temp_manifest_file();
-        let provider = make_project_with_packages(vec![]);
+        let loaded = make_project_with_packages(vec![]).loaded_project();
         let writer = MockAdditionalPackageConfigWriter::new();
 
-        let op = AdditionalPackageDirectAddOperation::new(provider, writer);
+        let op = AdditionalPackageDirectAddOperation::new(writer);
         let input = AdditionalPackageAddInput {
             name: "my-chart".to_string(),
             path: PathBuf::from("charts/my-chart"),
@@ -619,9 +594,7 @@ mod tests {
             manifest_version_field_path: "version".to_string(),
         };
 
-        let events = op
-            .execute(Path::new("/any"), input)
-            .expect("should succeed");
+        let events = op.execute(&loaded, input).expect("should succeed");
         assert!(
             events
                 .iter()
@@ -632,10 +605,10 @@ mod tests {
     #[test]
     fn direct_add_rejects_duplicate_name() {
         let (_dir, manifest_file) = make_temp_manifest_file();
-        let provider = make_project_with_packages(vec![make_decl("my-chart")]);
+        let loaded = make_project_with_packages(vec![make_decl("my-chart")]).loaded_project();
         let writer = MockAdditionalPackageConfigWriter::new();
 
-        let op = AdditionalPackageDirectAddOperation::new(provider, writer);
+        let op = AdditionalPackageDirectAddOperation::new(writer);
         let input = AdditionalPackageAddInput {
             name: "my-chart".to_string(),
             path: PathBuf::from("charts/my-chart"),
@@ -645,7 +618,7 @@ mod tests {
             manifest_version_field_path: "version".to_string(),
         };
 
-        let result = op.execute(Path::new("/any"), input);
+        let result = op.execute(&loaded, input);
         assert!(matches!(
             result,
             Err(OperationError::AdditionalPackageAlreadyExists { name }) if name == "my-chart"
@@ -655,10 +628,10 @@ mod tests {
     #[test]
     fn direct_add_rejects_name_collision_with_rust_crate() {
         let (_dir, manifest_file) = make_temp_manifest_file();
-        let provider = make_project_with_packages(vec![]);
+        let loaded = make_project_with_packages(vec![]).loaded_project();
         let writer = MockAdditionalPackageConfigWriter::new();
 
-        let op = AdditionalPackageDirectAddOperation::new(provider, writer);
+        let op = AdditionalPackageDirectAddOperation::new(writer);
         let input = AdditionalPackageAddInput {
             name: "crate-a".to_string(),
             path: PathBuf::from("crate-a"),
@@ -668,7 +641,7 @@ mod tests {
             manifest_version_field_path: "version".to_string(),
         };
 
-        let result = op.execute(Path::new("/any"), input);
+        let result = op.execute(&loaded, input);
         assert!(matches!(
             result,
             Err(OperationError::AdditionalPackageAlreadyExists { .. })
@@ -677,10 +650,10 @@ mod tests {
 
     #[test]
     fn direct_add_validates_manifest_file_exists() {
-        let provider = make_project_with_packages(vec![]);
+        let loaded = make_project_with_packages(vec![]).loaded_project();
         let writer = MockAdditionalPackageConfigWriter::new();
 
-        let op = AdditionalPackageDirectAddOperation::new(provider, writer);
+        let op = AdditionalPackageDirectAddOperation::new(writer);
         let input = AdditionalPackageAddInput {
             name: "my-chart".to_string(),
             path: PathBuf::from("charts/my-chart"),
@@ -690,7 +663,7 @@ mod tests {
             manifest_version_field_path: "version".to_string(),
         };
 
-        let result = op.execute(Path::new("/any"), input);
+        let result = op.execute(&loaded, input);
         assert!(matches!(
             result,
             Err(OperationError::AdditionalPackageManifestNotFound { .. })
@@ -700,10 +673,10 @@ mod tests {
     #[test]
     fn direct_add_validates_glob_patterns() {
         let (_dir, manifest_file) = make_temp_manifest_file();
-        let provider = make_project_with_packages(vec![]);
+        let loaded = make_project_with_packages(vec![]).loaded_project();
         let writer = MockAdditionalPackageConfigWriter::new();
 
-        let op = AdditionalPackageDirectAddOperation::new(provider, writer);
+        let op = AdditionalPackageDirectAddOperation::new(writer);
         let input = AdditionalPackageAddInput {
             name: "my-chart".to_string(),
             path: PathBuf::from("charts/my-chart"),
@@ -713,7 +686,7 @@ mod tests {
             manifest_version_field_path: "version".to_string(),
         };
 
-        let result = op.execute(Path::new("/any"), input);
+        let result = op.execute(&loaded, input);
         assert!(matches!(
             result,
             Err(OperationError::AdditionalPackageInvalidGlob { .. })
@@ -722,13 +695,11 @@ mod tests {
 
     #[test]
     fn direct_remove_succeeds() {
-        let provider = make_project_with_packages(vec![make_decl("my-chart")]);
+        let loaded = make_project_with_packages(vec![make_decl("my-chart")]).loaded_project();
         let writer = MockAdditionalPackageConfigWriter::new();
 
-        let op = AdditionalPackageDirectRemoveOperation::new(provider, writer);
-        let events = op
-            .execute(Path::new("/any"), "my-chart")
-            .expect("should succeed");
+        let op = AdditionalPackageDirectRemoveOperation::new(writer);
+        let events = op.execute(&loaded, "my-chart").expect("should succeed");
 
         assert!(
             events.iter().any(
@@ -739,11 +710,11 @@ mod tests {
 
     #[test]
     fn direct_remove_nonexistent() {
-        let provider = make_project_with_packages(vec![]);
+        let loaded = make_project_with_packages(vec![]).loaded_project();
         let writer = MockAdditionalPackageConfigWriter::new();
 
-        let op = AdditionalPackageDirectRemoveOperation::new(provider, writer);
-        let result = op.execute(Path::new("/any"), "nonexistent");
+        let op = AdditionalPackageDirectRemoveOperation::new(writer);
+        let result = op.execute(&loaded, "nonexistent");
 
         assert!(matches!(
             result,
@@ -753,10 +724,10 @@ mod tests {
 
     #[test]
     fn direct_edit_updates_fields() {
-        let provider = make_project_with_packages(vec![make_decl("my-chart")]);
+        let loaded = make_project_with_packages(vec![make_decl("my-chart")]).loaded_project();
         let writer = MockAdditionalPackageConfigWriter::new();
 
-        let op = AdditionalPackageDirectEditOperation::new(provider, writer);
+        let op = AdditionalPackageDirectEditOperation::new(writer);
         let input = AdditionalPackageEditInput {
             name: "my-chart".to_string(),
             updates: AdditionalPackageUpdate {
@@ -768,9 +739,7 @@ mod tests {
             },
         };
 
-        let events = op
-            .execute(Path::new("/any"), input)
-            .expect("should succeed");
+        let events = op.execute(&loaded, input).expect("should succeed");
         assert!(events.iter().any(
             |e| matches!(e, AdditionalPackageEvent::Updated { name, .. } if name == "my-chart")
         ));
@@ -778,10 +747,10 @@ mod tests {
 
     #[test]
     fn direct_edit_nonexistent() {
-        let provider = make_project_with_packages(vec![]);
+        let loaded = make_project_with_packages(vec![]).loaded_project();
         let writer = MockAdditionalPackageConfigWriter::new();
 
-        let op = AdditionalPackageDirectEditOperation::new(provider, writer);
+        let op = AdditionalPackageDirectEditOperation::new(writer);
         let input = AdditionalPackageEditInput {
             name: "nonexistent".to_string(),
             updates: AdditionalPackageUpdate {
@@ -793,7 +762,7 @@ mod tests {
             },
         };
 
-        let result = op.execute(Path::new("/any"), input);
+        let result = op.execute(&loaded, input);
         assert!(matches!(
             result,
             Err(OperationError::AdditionalPackageNotFound { .. })
@@ -802,10 +771,11 @@ mod tests {
 
     #[test]
     fn list_returns_all_packages() {
-        let provider = make_project_with_packages(vec![make_decl("chart-a"), make_decl("chart-b")]);
+        let loaded = make_project_with_packages(vec![make_decl("chart-a"), make_decl("chart-b")])
+            .loaded_project();
 
-        let op = AdditionalPackageListOperation::new(provider);
-        let events = op.execute(Path::new("/any")).expect("should succeed");
+        let op = AdditionalPackageListOperation::new();
+        let events = op.execute(&loaded).expect("should succeed");
 
         let listed = events.iter().find_map(|e| {
             if let AdditionalPackageEvent::Listed(s) = e {
@@ -820,9 +790,9 @@ mod tests {
 
     #[test]
     fn list_empty_returns_no_additional_packages() {
-        let provider = make_project_with_packages(vec![]);
-        let op = AdditionalPackageListOperation::new(provider);
-        let events = op.execute(Path::new("/any")).expect("should succeed");
+        let loaded = make_project_with_packages(vec![]).loaded_project();
+        let op = AdditionalPackageListOperation::new();
+        let events = op.execute(&loaded).expect("should succeed");
 
         assert!(
             events
@@ -848,10 +818,10 @@ mod tests {
     #[test]
     fn add_rejects_single_package_project() {
         let (_dir, manifest_file) = make_temp_manifest_file();
-        let provider = MockProjectProvider::single_package("my-crate", "1.0.0");
+        let loaded = MockProjectProvider::single_package("my-crate", "1.0.0").loaded_project();
         let writer = MockAdditionalPackageConfigWriter::new();
 
-        let op = AdditionalPackageDirectAddOperation::new(provider, writer);
+        let op = AdditionalPackageDirectAddOperation::new(writer);
         let input = AdditionalPackageAddInput {
             name: "my-chart".to_string(),
             path: PathBuf::from("charts/my-chart"),
@@ -861,7 +831,7 @@ mod tests {
             manifest_version_field_path: "version".to_string(),
         };
 
-        let result = op.execute(Path::new("/any"), input);
+        let result = op.execute(&loaded, input);
         assert!(matches!(
             result,
             Err(OperationError::AdditionalPackagesRequireWorkspace)
@@ -870,11 +840,11 @@ mod tests {
 
     #[test]
     fn remove_rejects_single_package_project() {
-        let provider = MockProjectProvider::single_package("my-crate", "1.0.0");
+        let loaded = MockProjectProvider::single_package("my-crate", "1.0.0").loaded_project();
         let writer = MockAdditionalPackageConfigWriter::new();
 
-        let op = AdditionalPackageDirectRemoveOperation::new(provider, writer);
-        let result = op.execute(Path::new("/any"), "my-chart");
+        let op = AdditionalPackageDirectRemoveOperation::new(writer);
+        let result = op.execute(&loaded, "my-chart");
         assert!(matches!(
             result,
             Err(OperationError::AdditionalPackagesRequireWorkspace)
@@ -883,10 +853,10 @@ mod tests {
 
     #[test]
     fn edit_rejects_single_package_project() {
-        let provider = MockProjectProvider::single_package("my-crate", "1.0.0");
+        let loaded = MockProjectProvider::single_package("my-crate", "1.0.0").loaded_project();
         let writer = MockAdditionalPackageConfigWriter::new();
 
-        let op = AdditionalPackageDirectEditOperation::new(provider, writer);
+        let op = AdditionalPackageDirectEditOperation::new(writer);
         let input = AdditionalPackageEditInput {
             name: "my-chart".to_string(),
             updates: AdditionalPackageUpdate {
@@ -898,7 +868,7 @@ mod tests {
             },
         };
 
-        let result = op.execute(Path::new("/any"), input);
+        let result = op.execute(&loaded, input);
         assert!(matches!(
             result,
             Err(OperationError::AdditionalPackagesRequireWorkspace)
@@ -907,9 +877,9 @@ mod tests {
 
     #[test]
     fn list_rejects_single_package_project() {
-        let provider = MockProjectProvider::single_package("my-crate", "1.0.0");
-        let op = AdditionalPackageListOperation::new(provider);
-        let result = op.execute(Path::new("/any"));
+        let loaded = MockProjectProvider::single_package("my-crate", "1.0.0").loaded_project();
+        let op = AdditionalPackageListOperation::new();
+        let result = op.execute(&loaded);
         assert!(matches!(
             result,
             Err(OperationError::AdditionalPackagesRequireWorkspace)
@@ -918,12 +888,12 @@ mod tests {
 
     #[test]
     fn interactive_add_rejects_single_package_without_prompts() {
-        let provider = MockProjectProvider::single_package("my-crate", "1.0.0");
+        let loaded = MockProjectProvider::single_package("my-crate", "1.0.0").loaded_project();
         let writer = MockAdditionalPackageConfigWriter::new();
         let interaction = crate::mocks::PanickingAdditionalPackageInteractionProvider;
 
-        let op = AdditionalPackageInteractiveAddOperation::new(provider, writer, interaction);
-        let result = op.execute(Path::new("/any"));
+        let op = AdditionalPackageInteractiveAddOperation::new(writer, interaction);
+        let result = op.execute(&loaded);
         assert!(matches!(
             result,
             Err(OperationError::AdditionalPackagesRequireWorkspace)
@@ -932,12 +902,12 @@ mod tests {
 
     #[test]
     fn interactive_remove_rejects_single_package_without_prompts() {
-        let provider = MockProjectProvider::single_package("my-crate", "1.0.0");
+        let loaded = MockProjectProvider::single_package("my-crate", "1.0.0").loaded_project();
         let writer = MockAdditionalPackageConfigWriter::new();
         let interaction = crate::mocks::PanickingAdditionalPackageInteractionProvider;
 
-        let op = AdditionalPackageInteractiveRemoveOperation::new(provider, writer, interaction);
-        let result = op.execute(Path::new("/any"));
+        let op = AdditionalPackageInteractiveRemoveOperation::new(writer, interaction);
+        let result = op.execute(&loaded);
         assert!(matches!(
             result,
             Err(OperationError::AdditionalPackagesRequireWorkspace)
@@ -946,12 +916,12 @@ mod tests {
 
     #[test]
     fn interactive_edit_rejects_single_package_without_prompts() {
-        let provider = MockProjectProvider::single_package("my-crate", "1.0.0");
+        let loaded = MockProjectProvider::single_package("my-crate", "1.0.0").loaded_project();
         let writer = MockAdditionalPackageConfigWriter::new();
         let interaction = crate::mocks::PanickingAdditionalPackageInteractionProvider;
 
-        let op = AdditionalPackageInteractiveEditOperation::new(provider, writer, interaction);
-        let result = op.execute(Path::new("/any"));
+        let op = AdditionalPackageInteractiveEditOperation::new(writer, interaction);
+        let result = op.execute(&loaded);
         assert!(matches!(
             result,
             Err(OperationError::AdditionalPackagesRequireWorkspace)

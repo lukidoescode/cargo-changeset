@@ -3,28 +3,25 @@ use std::path::Path;
 use changeset_project::{CargoProject, GraduationState, PrereleaseState};
 use changeset_version::{is_prerelease, is_zero_version};
 
-use crate::Result;
 use crate::error::OperationError;
 use crate::traits::{
-    ChangesetConfigLoader, GraduationAction, GraduationInteractionProvider, MenuSelection,
-    PrereleaseAction, PrereleaseInteractionProvider, ProjectDiscoverer, ReleaseStateIO,
+    GraduationAction, GraduationInteractionProvider, MenuSelection, PrereleaseAction,
+    PrereleaseInteractionProvider, ReleaseStateIO,
 };
+use crate::{LoadedProject, Result};
 
-pub struct PrereleaseManageOperation<P, S, I> {
-    project_provider: P,
+pub struct PrereleaseManageOperation<S, I> {
     release_state_io: S,
     interaction_provider: I,
 }
 
-impl<P, S, I> PrereleaseManageOperation<P, S, I>
+impl<S, I> PrereleaseManageOperation<S, I>
 where
-    P: ProjectDiscoverer + ChangesetConfigLoader,
     S: ReleaseStateIO,
     I: PrereleaseInteractionProvider + GraduationInteractionProvider,
 {
-    pub fn new(project_provider: P, release_state_io: S, interaction_provider: I) -> Self {
+    pub fn new(release_state_io: S, interaction_provider: I) -> Self {
         Self {
-            project_provider,
             release_state_io,
             interaction_provider,
         }
@@ -32,11 +29,10 @@ where
 
     /// # Errors
     ///
-    /// Returns an error if project discovery, state loading, or interaction fails.
-    pub fn execute(&self, start_path: &Path) -> Result<Vec<PrereleaseEvent>> {
-        let project = self.project_provider.discover_project(start_path)?;
-        let (root_config, _) = self.project_provider.load_configs(&project)?;
-        let changeset_dir = project.root().join(root_config.changeset_dir());
+    /// Returns an error if state loading, interaction, or persistence fails.
+    pub fn execute(&self, loaded: &LoadedProject) -> Result<Vec<PrereleaseEvent>> {
+        let project = loaded.project();
+        let changeset_dir = loaded.changeset_dir();
 
         let mut prerelease_state = self
             .release_state_io
@@ -62,14 +58,14 @@ where
 
             match action {
                 MenuSelection::Selected(PrereleaseAction::Add) => {
-                    self.handle_add(&project, &changeset_dir, &mut prerelease_state, &mut events)?;
+                    self.handle_add(project, &changeset_dir, &mut prerelease_state, &mut events)?;
                 }
                 MenuSelection::Selected(PrereleaseAction::Remove) => {
                     self.handle_remove(&changeset_dir, &mut prerelease_state, &mut events)?;
                 }
                 MenuSelection::Selected(PrereleaseAction::Graduate) => {
                     self.handle_graduate(
-                        &project,
+                        project,
                         &changeset_dir,
                         &mut prerelease_state,
                         &mut graduation_state,
@@ -205,21 +201,18 @@ where
     }
 }
 
-pub struct GraduationManageOperation<P, S, I> {
-    project_provider: P,
+pub struct GraduationManageOperation<S, I> {
     release_state_io: S,
     interaction_provider: I,
 }
 
-impl<P, S, I> GraduationManageOperation<P, S, I>
+impl<S, I> GraduationManageOperation<S, I>
 where
-    P: ProjectDiscoverer + ChangesetConfigLoader,
     S: ReleaseStateIO,
     I: GraduationInteractionProvider,
 {
-    pub fn new(project_provider: P, release_state_io: S, interaction_provider: I) -> Self {
+    pub fn new(release_state_io: S, interaction_provider: I) -> Self {
         Self {
-            project_provider,
             release_state_io,
             interaction_provider,
         }
@@ -227,11 +220,10 @@ where
 
     /// # Errors
     ///
-    /// Returns an error if project discovery, state loading, or interaction fails.
-    pub fn execute(&self, start_path: &Path) -> Result<Vec<GraduationEvent>> {
-        let project = self.project_provider.discover_project(start_path)?;
-        let (root_config, _) = self.project_provider.load_configs(&project)?;
-        let changeset_dir = project.root().join(root_config.changeset_dir());
+    /// Returns an error if state loading, interaction, or persistence fails.
+    pub fn execute(&self, loaded: &LoadedProject) -> Result<Vec<GraduationEvent>> {
+        let project = loaded.project();
+        let changeset_dir = loaded.changeset_dir();
 
         let mut state = self
             .release_state_io
@@ -315,34 +307,28 @@ where
     }
 }
 
-pub struct PrereleaseDirectOperation<P, S> {
-    project_provider: P,
+pub struct PrereleaseDirectOperation<S> {
     release_state_io: S,
 }
 
-impl<P, S> PrereleaseDirectOperation<P, S>
+impl<S> PrereleaseDirectOperation<S>
 where
-    P: ProjectDiscoverer + ChangesetConfigLoader,
     S: ReleaseStateIO,
 {
-    pub fn new(project_provider: P, release_state_io: S) -> Self {
-        Self {
-            project_provider,
-            release_state_io,
-        }
+    pub fn new(release_state_io: S) -> Self {
+        Self { release_state_io }
     }
 
     /// # Errors
     ///
-    /// Returns an error if project discovery, state loading, validation, or persistence fails.
+    /// Returns an error if state loading, validation, or persistence fails.
     pub fn execute(
         &self,
-        start_path: &Path,
+        loaded: &LoadedProject,
         input: &PrereleaseDirectInput,
     ) -> Result<Vec<PrereleaseEvent>> {
-        let project = self.project_provider.discover_project(start_path)?;
-        let (root_config, _) = self.project_provider.load_configs(&project)?;
-        let changeset_dir = project.root().join(root_config.changeset_dir());
+        let project = loaded.project();
+        let changeset_dir = loaded.changeset_dir();
 
         let mut prerelease_state = self
             .release_state_io
@@ -360,7 +346,7 @@ where
 
         for entry in &input.add {
             let (crate_name, tag) = parse_prerelease_entry(entry)?;
-            validate_package_exists(&project, &crate_name)?;
+            validate_package_exists(project, &crate_name)?;
             validate_prerelease_tag(&tag)?;
 
             prerelease_state.insert(crate_name.clone(), tag.clone());
@@ -378,8 +364,8 @@ where
         }
 
         for crate_name in &input.graduate {
-            validate_package_exists(&project, crate_name)?;
-            validate_can_graduate(&project, crate_name)?;
+            validate_package_exists(project, crate_name)?;
+            validate_can_graduate(project, crate_name)?;
 
             if prerelease_state.remove(crate_name).is_some() {
                 modified_prerelease = true;
@@ -433,34 +419,28 @@ impl PrereleaseDirectInput {
     }
 }
 
-pub struct GraduationDirectOperation<P, S> {
-    project_provider: P,
+pub struct GraduationDirectOperation<S> {
     release_state_io: S,
 }
 
-impl<P, S> GraduationDirectOperation<P, S>
+impl<S> GraduationDirectOperation<S>
 where
-    P: ProjectDiscoverer + ChangesetConfigLoader,
     S: ReleaseStateIO,
 {
-    pub fn new(project_provider: P, release_state_io: S) -> Self {
-        Self {
-            project_provider,
-            release_state_io,
-        }
+    pub fn new(release_state_io: S) -> Self {
+        Self { release_state_io }
     }
 
     /// # Errors
     ///
-    /// Returns an error if project discovery, state loading, validation, or persistence fails.
+    /// Returns an error if state loading, validation, or persistence fails.
     pub fn execute(
         &self,
-        start_path: &Path,
+        loaded: &LoadedProject,
         input: &GraduationDirectInput,
     ) -> Result<Vec<GraduationEvent>> {
-        let project = self.project_provider.discover_project(start_path)?;
-        let (root_config, _) = self.project_provider.load_configs(&project)?;
-        let changeset_dir = project.root().join(root_config.changeset_dir());
+        let project = loaded.project();
+        let changeset_dir = loaded.changeset_dir();
 
         let mut state = self
             .release_state_io
@@ -471,8 +451,8 @@ where
         let mut modified = false;
 
         for crate_name in &input.add {
-            validate_package_exists(&project, crate_name)?;
-            validate_can_graduate(&project, crate_name)?;
+            validate_package_exists(project, crate_name)?;
+            validate_can_graduate(project, crate_name)?;
 
             state.add(crate_name.clone());
             modified = true;
@@ -874,7 +854,8 @@ mod tests {
 
         #[test]
         fn exits_on_done_action() {
-            let project_provider = MockProjectProvider::workspace(vec![("crate-a", "0.1.0")]);
+            let loaded =
+                MockProjectProvider::workspace(vec![("crate-a", "0.1.0")]).loaded_project();
             let release_state_io = Arc::new(MockReleaseStateIO::new());
             let interaction = Arc::new(
                 MockManageInteractionProvider::new()
@@ -882,13 +863,12 @@ mod tests {
             );
 
             let operation = PrereleaseManageOperation::new(
-                project_provider,
                 Arc::clone(&release_state_io),
                 Arc::clone(&interaction),
             );
 
             let events = operation
-                .execute(std::path::Path::new("/any"))
+                .execute(&loaded)
                 .expect("prerelease manage operation should execute without error");
 
             assert_eq!(events.len(), 1);
@@ -901,7 +881,8 @@ mod tests {
 
         #[test]
         fn exits_on_cancelled() {
-            let project_provider = MockProjectProvider::workspace(vec![("crate-a", "0.1.0")]);
+            let loaded =
+                MockProjectProvider::workspace(vec![("crate-a", "0.1.0")]).loaded_project();
             let release_state_io = Arc::new(MockReleaseStateIO::new());
             let interaction = Arc::new(
                 MockManageInteractionProvider::new()
@@ -909,13 +890,12 @@ mod tests {
             );
 
             let operation = PrereleaseManageOperation::new(
-                project_provider,
                 Arc::clone(&release_state_io),
                 Arc::clone(&interaction),
             );
 
             let events = operation
-                .execute(std::path::Path::new("/any"))
+                .execute(&loaded)
                 .expect("prerelease manage operation should execute without error");
 
             assert_eq!(events.len(), 1);
@@ -923,7 +903,8 @@ mod tests {
 
         #[test]
         fn adds_package_to_prerelease() {
-            let project_provider = MockProjectProvider::workspace(vec![("crate-a", "0.1.0")]);
+            let loaded =
+                MockProjectProvider::workspace(vec![("crate-a", "0.1.0")]).loaded_project();
             let release_state_io = Arc::new(MockReleaseStateIO::new());
             let interaction = Arc::new(
                 MockManageInteractionProvider::new()
@@ -936,13 +917,12 @@ mod tests {
             );
 
             let operation = PrereleaseManageOperation::new(
-                project_provider,
                 Arc::clone(&release_state_io),
                 Arc::clone(&interaction),
             );
 
             let events = operation
-                .execute(std::path::Path::new("/any"))
+                .execute(&loaded)
                 .expect("prerelease manage operation should execute without error");
 
             assert!(events.contains(&PrereleaseEvent::Added {
@@ -959,7 +939,8 @@ mod tests {
 
         #[test]
         fn removes_package_from_prerelease() {
-            let project_provider = MockProjectProvider::workspace(vec![("crate-a", "1.0.0")]);
+            let loaded =
+                MockProjectProvider::workspace(vec![("crate-a", "1.0.0")]).loaded_project();
             let release_state_io = Arc::new(MockReleaseStateIO::new().with_prerelease_state({
                 let mut state = PrereleaseState::default();
                 state.insert("crate-a".to_string(), "alpha".to_string());
@@ -975,13 +956,12 @@ mod tests {
             );
 
             let operation = PrereleaseManageOperation::new(
-                project_provider,
                 Arc::clone(&release_state_io),
                 Arc::clone(&interaction),
             );
 
             let events = operation
-                .execute(std::path::Path::new("/any"))
+                .execute(&loaded)
                 .expect("prerelease manage operation should execute without error");
 
             assert!(events.contains(&PrereleaseEvent::Removed {
@@ -995,7 +975,8 @@ mod tests {
 
         #[test]
         fn reports_no_prerelease_packages_on_remove_when_empty() {
-            let project_provider = MockProjectProvider::workspace(vec![("crate-a", "1.0.0")]);
+            let loaded =
+                MockProjectProvider::workspace(vec![("crate-a", "1.0.0")]).loaded_project();
             let release_state_io = Arc::new(MockReleaseStateIO::new());
             let interaction = Arc::new(
                 MockManageInteractionProvider::new().with_prerelease_actions(vec![
@@ -1005,13 +986,12 @@ mod tests {
             );
 
             let operation = PrereleaseManageOperation::new(
-                project_provider,
                 Arc::clone(&release_state_io),
                 Arc::clone(&interaction),
             );
 
             let events = operation
-                .execute(std::path::Path::new("/any"))
+                .execute(&loaded)
                 .expect("prerelease manage operation should execute without error");
 
             assert!(events.contains(&PrereleaseEvent::NoPrereleasePackages));
@@ -1019,7 +999,8 @@ mod tests {
 
         #[test]
         fn moves_package_to_graduation() {
-            let project_provider = MockProjectProvider::workspace(vec![("crate-a", "0.1.0")]);
+            let loaded =
+                MockProjectProvider::workspace(vec![("crate-a", "0.1.0")]).loaded_project();
             let release_state_io = Arc::new(MockReleaseStateIO::new().with_prerelease_state({
                 let mut state = PrereleaseState::default();
                 state.insert("crate-a".to_string(), "alpha".to_string());
@@ -1035,13 +1016,12 @@ mod tests {
             );
 
             let operation = PrereleaseManageOperation::new(
-                project_provider,
                 Arc::clone(&release_state_io),
                 Arc::clone(&interaction),
             );
 
             let events = operation
-                .execute(std::path::Path::new("/any"))
+                .execute(&loaded)
                 .expect("prerelease manage operation should execute without error");
 
             assert!(events.contains(&PrereleaseEvent::MovedToGraduation {
@@ -1059,7 +1039,8 @@ mod tests {
 
         #[test]
         fn reports_no_eligible_for_graduation_when_all_stable() {
-            let project_provider = MockProjectProvider::workspace(vec![("crate-a", "1.0.0")]);
+            let loaded =
+                MockProjectProvider::workspace(vec![("crate-a", "1.0.0")]).loaded_project();
             let release_state_io = Arc::new(MockReleaseStateIO::new());
             let interaction = Arc::new(
                 MockManageInteractionProvider::new().with_prerelease_actions(vec![
@@ -1069,13 +1050,12 @@ mod tests {
             );
 
             let operation = PrereleaseManageOperation::new(
-                project_provider,
                 Arc::clone(&release_state_io),
                 Arc::clone(&interaction),
             );
 
             let events = operation
-                .execute(std::path::Path::new("/any"))
+                .execute(&loaded)
                 .expect("prerelease manage operation should execute without error");
 
             assert!(events.contains(&PrereleaseEvent::NoEligibleForGraduation));
@@ -1083,7 +1063,8 @@ mod tests {
 
         #[test]
         fn cancels_add_when_package_selection_cancelled() {
-            let project_provider = MockProjectProvider::workspace(vec![("crate-a", "0.1.0")]);
+            let loaded =
+                MockProjectProvider::workspace(vec![("crate-a", "0.1.0")]).loaded_project();
             let release_state_io = Arc::new(MockReleaseStateIO::new());
             let interaction = Arc::new(
                 MockManageInteractionProvider::new()
@@ -1095,13 +1076,12 @@ mod tests {
             );
 
             let operation = PrereleaseManageOperation::new(
-                project_provider,
                 Arc::clone(&release_state_io),
                 Arc::clone(&interaction),
             );
 
             let events = operation
-                .execute(std::path::Path::new("/any"))
+                .execute(&loaded)
                 .expect("prerelease manage operation should execute without error");
 
             assert!(
@@ -1114,7 +1094,8 @@ mod tests {
 
         #[test]
         fn reports_all_packages_in_prerelease() {
-            let project_provider = MockProjectProvider::workspace(vec![("crate-a", "0.1.0")]);
+            let loaded =
+                MockProjectProvider::workspace(vec![("crate-a", "0.1.0")]).loaded_project();
             let release_state_io = Arc::new(MockReleaseStateIO::new().with_prerelease_state({
                 let mut state = PrereleaseState::default();
                 state.insert("crate-a".to_string(), "alpha".to_string());
@@ -1128,13 +1109,12 @@ mod tests {
             );
 
             let operation = PrereleaseManageOperation::new(
-                project_provider,
                 Arc::clone(&release_state_io),
                 Arc::clone(&interaction),
             );
 
             let events = operation
-                .execute(std::path::Path::new("/any"))
+                .execute(&loaded)
                 .expect("prerelease manage operation should execute without error");
 
             assert!(events.contains(&PrereleaseEvent::AllPackagesInPrerelease));
@@ -1150,7 +1130,8 @@ mod tests {
 
         #[test]
         fn exits_on_done_action() {
-            let project_provider = MockProjectProvider::workspace(vec![("crate-a", "0.1.0")]);
+            let loaded =
+                MockProjectProvider::workspace(vec![("crate-a", "0.1.0")]).loaded_project();
             let release_state_io = Arc::new(MockReleaseStateIO::new());
             let interaction = Arc::new(
                 MockManageInteractionProvider::new()
@@ -1158,13 +1139,12 @@ mod tests {
             );
 
             let operation = GraduationManageOperation::new(
-                project_provider,
                 Arc::clone(&release_state_io),
                 Arc::clone(&interaction),
             );
 
             let events = operation
-                .execute(std::path::Path::new("/any"))
+                .execute(&loaded)
                 .expect("graduation manage operation should execute without error");
 
             assert_eq!(events.len(), 1);
@@ -1177,7 +1157,8 @@ mod tests {
 
         #[test]
         fn exits_on_cancelled() {
-            let project_provider = MockProjectProvider::workspace(vec![("crate-a", "0.1.0")]);
+            let loaded =
+                MockProjectProvider::workspace(vec![("crate-a", "0.1.0")]).loaded_project();
             let release_state_io = Arc::new(MockReleaseStateIO::new());
             let interaction = Arc::new(
                 MockManageInteractionProvider::new()
@@ -1185,13 +1166,12 @@ mod tests {
             );
 
             let operation = GraduationManageOperation::new(
-                project_provider,
                 Arc::clone(&release_state_io),
                 Arc::clone(&interaction),
             );
 
             let events = operation
-                .execute(std::path::Path::new("/any"))
+                .execute(&loaded)
                 .expect("graduation manage operation should execute without error");
 
             assert_eq!(events.len(), 1);
@@ -1204,7 +1184,8 @@ mod tests {
 
         #[test]
         fn cancels_add_when_package_selection_cancelled() {
-            let project_provider = MockProjectProvider::workspace(vec![("crate-a", "0.1.0")]);
+            let loaded =
+                MockProjectProvider::workspace(vec![("crate-a", "0.1.0")]).loaded_project();
             let release_state_io = Arc::new(MockReleaseStateIO::new());
             let interaction = Arc::new(
                 MockManageInteractionProvider::new()
@@ -1216,13 +1197,12 @@ mod tests {
             );
 
             let operation = GraduationManageOperation::new(
-                project_provider,
                 Arc::clone(&release_state_io),
                 Arc::clone(&interaction),
             );
 
             let events = operation
-                .execute(std::path::Path::new("/any"))
+                .execute(&loaded)
                 .expect("graduation manage operation should execute without error");
 
             assert!(
@@ -1235,7 +1215,8 @@ mod tests {
 
         #[test]
         fn reports_no_eligible_for_graduation_when_all_stable() {
-            let project_provider = MockProjectProvider::workspace(vec![("crate-a", "1.0.0")]);
+            let loaded =
+                MockProjectProvider::workspace(vec![("crate-a", "1.0.0")]).loaded_project();
             let release_state_io = Arc::new(MockReleaseStateIO::new());
             let interaction = Arc::new(
                 MockManageInteractionProvider::new().with_graduation_actions(vec![
@@ -1245,13 +1226,12 @@ mod tests {
             );
 
             let operation = GraduationManageOperation::new(
-                project_provider,
                 Arc::clone(&release_state_io),
                 Arc::clone(&interaction),
             );
 
             let events = operation
-                .execute(std::path::Path::new("/any"))
+                .execute(&loaded)
                 .expect("graduation manage operation should execute without error");
 
             assert!(events.contains(&GraduationEvent::NoEligibleForGraduation));
@@ -1259,7 +1239,8 @@ mod tests {
 
         #[test]
         fn cancels_remove_when_selection_cancelled() {
-            let project_provider = MockProjectProvider::workspace(vec![("crate-a", "0.1.0")]);
+            let loaded =
+                MockProjectProvider::workspace(vec![("crate-a", "0.1.0")]).loaded_project();
             let release_state_io = Arc::new(MockReleaseStateIO::new().with_graduation_state({
                 let mut state = GraduationState::default();
                 state.add("crate-a".to_string());
@@ -1275,13 +1256,12 @@ mod tests {
             );
 
             let operation = GraduationManageOperation::new(
-                project_provider,
                 Arc::clone(&release_state_io),
                 Arc::clone(&interaction),
             );
 
             let events = operation
-                .execute(std::path::Path::new("/any"))
+                .execute(&loaded)
                 .expect("graduation manage operation should execute without error");
 
             assert!(
@@ -1297,7 +1277,8 @@ mod tests {
 
         #[test]
         fn adds_package_to_graduation() {
-            let project_provider = MockProjectProvider::workspace(vec![("crate-a", "0.1.0")]);
+            let loaded =
+                MockProjectProvider::workspace(vec![("crate-a", "0.1.0")]).loaded_project();
             let release_state_io = Arc::new(MockReleaseStateIO::new());
             let interaction = Arc::new(
                 MockManageInteractionProvider::new()
@@ -1309,13 +1290,12 @@ mod tests {
             );
 
             let operation = GraduationManageOperation::new(
-                project_provider,
                 Arc::clone(&release_state_io),
                 Arc::clone(&interaction),
             );
 
             let events = operation
-                .execute(std::path::Path::new("/any"))
+                .execute(&loaded)
                 .expect("graduation manage operation should execute without error");
 
             assert!(events.contains(&GraduationEvent::Added {
@@ -1330,7 +1310,8 @@ mod tests {
 
         #[test]
         fn removes_package_from_graduation() {
-            let project_provider = MockProjectProvider::workspace(vec![("crate-a", "0.1.0")]);
+            let loaded =
+                MockProjectProvider::workspace(vec![("crate-a", "0.1.0")]).loaded_project();
             let release_state_io = Arc::new(MockReleaseStateIO::new().with_graduation_state({
                 let mut state = GraduationState::default();
                 state.add("crate-a".to_string());
@@ -1346,13 +1327,12 @@ mod tests {
             );
 
             let operation = GraduationManageOperation::new(
-                project_provider,
                 Arc::clone(&release_state_io),
                 Arc::clone(&interaction),
             );
 
             let events = operation
-                .execute(std::path::Path::new("/any"))
+                .execute(&loaded)
                 .expect("graduation manage operation should execute without error");
 
             assert!(events.contains(&GraduationEvent::Removed {
@@ -1366,7 +1346,8 @@ mod tests {
 
         #[test]
         fn reports_no_graduation_packages_on_remove() {
-            let project_provider = MockProjectProvider::workspace(vec![("crate-a", "0.1.0")]);
+            let loaded =
+                MockProjectProvider::workspace(vec![("crate-a", "0.1.0")]).loaded_project();
             let release_state_io = Arc::new(MockReleaseStateIO::new());
             let interaction = Arc::new(
                 MockManageInteractionProvider::new().with_graduation_actions(vec![
@@ -1376,13 +1357,12 @@ mod tests {
             );
 
             let operation = GraduationManageOperation::new(
-                project_provider,
                 Arc::clone(&release_state_io),
                 Arc::clone(&interaction),
             );
 
             let events = operation
-                .execute(std::path::Path::new("/any"))
+                .execute(&loaded)
                 .expect("graduation manage operation should execute without error");
 
             assert!(events.contains(&GraduationEvent::NoGraduationPackages));
