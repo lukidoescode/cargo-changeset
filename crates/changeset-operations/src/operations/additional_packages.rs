@@ -12,7 +12,7 @@ use crate::Result;
 use crate::error::OperationError;
 use crate::traits::{
     AdditionalPackageConfigWriter, AdditionalPackageField, AdditionalPackageInteractionProvider,
-    MenuSelection, ProjectProvider,
+    ChangesetConfigLoader, MenuSelection, ProjectDiscoverer,
 };
 
 pub struct AdditionalPackageAddInput {
@@ -55,7 +55,7 @@ pub struct AdditionalPackageDirectAddOperation<P, W> {
 
 impl<P, W> AdditionalPackageDirectAddOperation<P, W>
 where
-    P: ProjectProvider,
+    P: ProjectDiscoverer + ChangesetConfigLoader,
     W: AdditionalPackageConfigWriter,
 {
     #[must_use]
@@ -90,7 +90,7 @@ pub struct AdditionalPackageDirectRemoveOperation<P, W> {
 
 impl<P, W> AdditionalPackageDirectRemoveOperation<P, W>
 where
-    P: ProjectProvider,
+    P: ProjectDiscoverer + ChangesetConfigLoader,
     W: AdditionalPackageConfigWriter,
 {
     #[must_use]
@@ -138,7 +138,7 @@ pub struct AdditionalPackageDirectEditOperation<P, W> {
 
 impl<P, W> AdditionalPackageDirectEditOperation<P, W>
 where
-    P: ProjectProvider,
+    P: ProjectDiscoverer + ChangesetConfigLoader,
     W: AdditionalPackageConfigWriter,
 {
     #[must_use]
@@ -208,7 +208,7 @@ pub struct AdditionalPackageListOperation<P> {
 
 impl<P> AdditionalPackageListOperation<P>
 where
-    P: ProjectProvider,
+    P: ProjectDiscoverer + ChangesetConfigLoader,
 {
     #[must_use]
     pub fn new(project_provider: P) -> Self {
@@ -251,7 +251,7 @@ pub struct AdditionalPackageInteractiveAddOperation<P, W, I> {
 
 impl<P, W, I> AdditionalPackageInteractiveAddOperation<P, W, I>
 where
-    P: ProjectProvider,
+    P: ProjectDiscoverer + ChangesetConfigLoader,
     W: AdditionalPackageConfigWriter,
     I: AdditionalPackageInteractionProvider,
 {
@@ -305,7 +305,7 @@ pub struct AdditionalPackageInteractiveRemoveOperation<P, W, I> {
 
 impl<P, W, I> AdditionalPackageInteractiveRemoveOperation<P, W, I>
 where
-    P: ProjectProvider,
+    P: ProjectDiscoverer + ChangesetConfigLoader,
     W: AdditionalPackageConfigWriter,
     I: AdditionalPackageInteractionProvider,
 {
@@ -361,7 +361,7 @@ pub struct AdditionalPackageInteractiveEditOperation<P, W, I> {
 
 impl<P, W, I> AdditionalPackageInteractiveEditOperation<P, W, I>
 where
-    P: ProjectProvider,
+    P: ProjectDiscoverer + ChangesetConfigLoader,
     W: AdditionalPackageConfigWriter,
     I: AdditionalPackageInteractionProvider,
 {
@@ -572,6 +572,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
+    use crate::LoadedProject;
     use crate::mocks::{MockAdditionalPackageConfigWriter, MockProjectProvider};
 
     fn make_decl(name: &str) -> AdditionalPackageDeclaration {
@@ -839,15 +840,9 @@ mod tests {
         );
         let provider = MockProjectProvider::workspace(vec![]).with_additional_packages(vec![info]);
 
-        let project_provider: &dyn crate::traits::ProjectProvider = &provider;
-        let project = project_provider
-            .discover_project(Path::new("/any"))
-            .expect("discover");
-        let (root_config, _) = project_provider
-            .load_configs(&project)
-            .expect("load configs");
+        let loaded = LoadedProject::load(&provider, Path::new("/any")).expect("load project");
 
-        assert_eq!(root_config.additional_packages().len(), 0);
+        assert_eq!(loaded.root_config().additional_packages().len(), 0);
     }
 
     #[test]

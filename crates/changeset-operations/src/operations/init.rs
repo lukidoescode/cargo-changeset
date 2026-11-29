@@ -11,8 +11,9 @@ use gset::Getset;
 
 use crate::Result;
 use crate::traits::{
-    ChangelogSettingsInput, FilteringSettingsInput, GitSettingsInput, InitInteractionProvider,
-    ManifestMetadataWriter, ProjectContext, ProjectProvider, VersionSettingsInput,
+    ChangelogSettingsInput, ChangesetConfigLoader, ChangesetDirectoryProvider,
+    FilteringSettingsInput, GitSettingsInput, InitInteractionProvider, ManifestMetadataWriter,
+    ProjectContext, ProjectDiscoverer, VersionSettingsInput,
 };
 
 #[derive(Debug, Default, Builder, Getset)]
@@ -104,7 +105,7 @@ pub struct InitOperation<P, M = (), I = ()> {
 
 impl<P> InitOperation<P, (), ()>
 where
-    P: ProjectProvider,
+    P: ProjectDiscoverer + ChangesetConfigLoader + ChangesetDirectoryProvider,
 {
     pub fn new(project_provider: P) -> Self {
         Self {
@@ -165,7 +166,7 @@ where
 
 impl<P, M, I> InitOperation<P, M, I>
 where
-    P: ProjectProvider,
+    P: ProjectDiscoverer + ChangesetConfigLoader + ChangesetDirectoryProvider,
 {
     #[must_use]
     pub fn with_manifest_writer<M2>(self, writer: M2) -> InitOperation<P, M2, I> {
@@ -188,7 +189,7 @@ where
 
 impl<P, M, I> InitOperation<P, M, I>
 where
-    P: ProjectProvider,
+    P: ProjectDiscoverer + ChangesetConfigLoader + ChangesetDirectoryProvider,
     M: ManifestMetadataWriter,
     I: InitInteractionProvider,
 {

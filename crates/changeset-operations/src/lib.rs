@@ -1,4 +1,5 @@
 mod error;
+mod loaded_project;
 pub(crate) mod none_bump;
 pub mod operations;
 pub(crate) mod planner;
@@ -12,3 +13,4 @@ pub mod verification;
 pub mod mocks;
 
 pub use error::{CompensationFailure, OperationError, Result, parse_prerelease_tag};
+pub use loaded_project::LoadedProject;

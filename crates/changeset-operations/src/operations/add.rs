@@ -10,8 +10,9 @@ use indexmap::IndexSet;
 use crate::Result;
 use crate::error::OperationError;
 use crate::traits::{
-    BumpSelection, CategorySelection, ChangesetWriter, DependencyGraphProvider, DescriptionInput,
-    InteractionProvider, PackageSelection, ProjectProvider,
+    AdditionalPackageDiscoverer, BumpSelection, CategorySelection, ChangesetConfigLoader,
+    ChangesetDirectoryProvider, ChangesetWriter, DependencyGraphProvider, DescriptionInput,
+    InteractionProvider, PackageSelection, ProjectDiscoverer,
 };
 
 pub struct AddInput {
@@ -55,7 +56,11 @@ pub struct AddOperation<P, W, I> {
 
 impl<P, W, I> AddOperation<P, W, I>
 where
-    P: ProjectProvider + DependencyGraphProvider,
+    P: ProjectDiscoverer
+        + ChangesetConfigLoader
+        + AdditionalPackageDiscoverer
+        + DependencyGraphProvider
+        + ChangesetDirectoryProvider,
     W: ChangesetWriter,
     I: InteractionProvider,
 {

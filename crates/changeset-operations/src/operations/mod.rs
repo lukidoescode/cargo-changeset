@@ -12,7 +12,7 @@ use changeset_core::PackageInfo;
 use changeset_project::ProjectKind;
 
 use crate::Result;
-use crate::traits::ProjectProvider;
+use crate::traits::AdditionalPackageDiscoverer;
 
 pub use crate::planner::{ReleasePlan, VersionPlanner};
 pub use add::{AddInput, AddOperation, AddResult};
@@ -47,7 +47,7 @@ pub use version_tracking_deps::{
     VersionTrackingDependencySummary,
 };
 
-pub(crate) fn discover_additional_packages_if_workspace<P: ProjectProvider>(
+pub(crate) fn discover_additional_packages_if_workspace<P: AdditionalPackageDiscoverer>(
     provider: &P,
     project: &changeset_project::CargoProject,
     root_config: &changeset_project::RootChangesetConfig,

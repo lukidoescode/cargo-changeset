@@ -5,7 +5,7 @@ use std::path::Path;
 use changeset_core::BumpType;
 use changeset_operations::operations::{AddInput, AddOperation, AddResult};
 use changeset_operations::providers::{FileSystemChangesetIO, FileSystemProjectProvider};
-use changeset_operations::traits::ProjectProvider;
+use changeset_operations::traits::{ChangesetConfigLoader, ProjectDiscoverer};
 use changeset_project::ProjectKind;
 
 use super::AddArgs;

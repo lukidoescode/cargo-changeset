@@ -11,7 +11,7 @@ use changeset_operations::providers::{
     FileSystemChangelogWriter, FileSystemChangesetIO, FileSystemManifestWriter,
     FileSystemProjectProvider, FileSystemReleaseStateIO, Git2Provider,
 };
-use changeset_operations::traits::ProjectProvider;
+use changeset_operations::traits::ProjectDiscoverer;
 use changeset_version::is_prerelease;
 
 use super::ReleaseArgs;

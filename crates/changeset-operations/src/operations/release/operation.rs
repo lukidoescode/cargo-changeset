@@ -31,9 +31,10 @@ use crate::none_bump;
 use crate::operations::changelog_aggregation::ChangesetAggregator;
 use crate::planner::VersionPlanner;
 use crate::traits::{
-    ChangelogWriter, ChangesetReader, ChangesetWriter, DependencyGraphProvider,
-    ExternalManifestVersionReader, ExternalManifestVersionWriter, FullGitProvider,
-    FullManifestWriter, ProjectProvider, ReleaseStateIO,
+    AdditionalPackageDiscoverer, ChangelogWriter, ChangesetConfigLoader, ChangesetReader,
+    ChangesetWriter, DependencyGraphProvider, ExternalManifestVersionReader,
+    ExternalManifestVersionWriter, FullGitProvider, FullManifestWriter, ProjectDiscoverer,
+    ReleaseStateIO,
 };
 use crate::types::PackageVersion;
 
@@ -48,7 +49,10 @@ pub struct ReleaseOperation<P, RW, M, C, G, S> {
 
 impl<P, RW, M, C, G, S> ReleaseOperation<P, RW, M, C, G, S>
 where
-    P: ProjectProvider + DependencyGraphProvider,
+    P: ProjectDiscoverer
+        + ChangesetConfigLoader
+        + AdditionalPackageDiscoverer
+        + DependencyGraphProvider,
     RW: ChangesetReader + ChangesetWriter + Send + Sync + 'static,
     M: FullManifestWriter
         + ExternalManifestVersionWriter
@@ -643,7 +647,10 @@ mod tests {
         manifest_writer: M,
     ) -> ReleaseOperation<P, RW, M, MockChangelogWriter, MockGitProvider, MockReleaseStateIO>
     where
-        P: ProjectProvider + DependencyGraphProvider,
+        P: ProjectDiscoverer
+            + ChangesetConfigLoader
+            + AdditionalPackageDiscoverer
+            + DependencyGraphProvider,
         RW: ChangesetReader + ChangesetWriter + Send + Sync + 'static,
         M: FullManifestWriter
             + ExternalManifestVersionWriter

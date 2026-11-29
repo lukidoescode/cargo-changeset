@@ -6,8 +6,8 @@ use changeset_version::{is_prerelease, is_zero_version};
 use crate::Result;
 use crate::error::OperationError;
 use crate::traits::{
-    GraduationAction, GraduationInteractionProvider, MenuSelection, PrereleaseAction,
-    PrereleaseInteractionProvider, ProjectProvider, ReleaseStateIO,
+    ChangesetConfigLoader, GraduationAction, GraduationInteractionProvider, MenuSelection,
+    PrereleaseAction, PrereleaseInteractionProvider, ProjectDiscoverer, ReleaseStateIO,
 };
 
 pub struct PrereleaseManageOperation<P, S, I> {
@@ -18,7 +18,7 @@ pub struct PrereleaseManageOperation<P, S, I> {
 
 impl<P, S, I> PrereleaseManageOperation<P, S, I>
 where
-    P: ProjectProvider,
+    P: ProjectDiscoverer + ChangesetConfigLoader,
     S: ReleaseStateIO,
     I: PrereleaseInteractionProvider + GraduationInteractionProvider,
 {
@@ -213,7 +213,7 @@ pub struct GraduationManageOperation<P, S, I> {
 
 impl<P, S, I> GraduationManageOperation<P, S, I>
 where
-    P: ProjectProvider,
+    P: ProjectDiscoverer + ChangesetConfigLoader,
     S: ReleaseStateIO,
     I: GraduationInteractionProvider,
 {
@@ -322,7 +322,7 @@ pub struct PrereleaseDirectOperation<P, S> {
 
 impl<P, S> PrereleaseDirectOperation<P, S>
 where
-    P: ProjectProvider,
+    P: ProjectDiscoverer + ChangesetConfigLoader,
     S: ReleaseStateIO,
 {
     pub fn new(project_provider: P, release_state_io: S) -> Self {
@@ -440,7 +440,7 @@ pub struct GraduationDirectOperation<P, S> {
 
 impl<P, S> GraduationDirectOperation<P, S>
 where
-    P: ProjectProvider,
+    P: ProjectDiscoverer + ChangesetConfigLoader,
     S: ReleaseStateIO,
 {
     pub fn new(project_provider: P, release_state_io: S) -> Self {

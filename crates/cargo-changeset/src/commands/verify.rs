@@ -4,7 +4,7 @@ use changeset_operations::operations::{VerifyInputBuilder, VerifyOperation, Veri
 use changeset_operations::providers::{
     FileSystemChangesetIO, FileSystemProjectProvider, Git2Provider,
 };
-use changeset_operations::traits::ProjectProvider;
+use changeset_operations::traits::{ChangesetConfigLoader, ProjectDiscoverer};
 
 use super::VerifyArgs;
 use crate::error::{CliError, Result};

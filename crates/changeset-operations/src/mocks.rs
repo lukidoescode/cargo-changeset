@@ -14,20 +14,21 @@ use changeset_project::{
 };
 use semver::Version;
 
-use crate::Result;
+use crate::{LoadedProject, Result};
 use changeset_core::VersionTrackingDependency;
 
 use crate::traits::{
-    AdditionalPackageConfigWriter, AdditionalPackageField, AdditionalPackageInteractionProvider,
-    BumpSelection, CategorySelection, ChangelogSettingsInput, ChangelogWriteResult,
-    ChangelogWriter, ChangesetReader, ChangesetWriter, DependencyGraphProvider, DescriptionInput,
+    AdditionalPackageConfigWriter, AdditionalPackageDiscoverer, AdditionalPackageField,
+    AdditionalPackageInteractionProvider, BumpSelection, CategorySelection, ChangelogSettingsInput,
+    ChangelogWriteResult, ChangelogWriter, ChangesetConfigLoader, ChangesetDirectoryProvider,
+    ChangesetReader, ChangesetWriter, DependencyGraphProvider, DescriptionInput,
     ExternalManifestVersionReader, ExternalManifestVersionWriter, FilteringSettingsInput,
     GitCommitProvider, GitDiffProvider, GitSettingsInput, GitStagingProvider, GitStatusProvider,
     GitTagProvider, GitWorkdirDiffProvider, GraduationAction, GraduationInteractionProvider,
     InheritedVersionChecker, InheritedVersionWriter, InitInteractionProvider, InteractionProvider,
     LockfileUpdater, ManifestDependencyWriter, ManifestMetadataWriter, ManifestVersionWriter,
     MenuSelection, PackageSelection, PrereleaseAction, PrereleaseInteractionProvider,
-    ProjectContext, ProjectProvider, ReleaseStateIO, VersionSettingsInput,
+    ProjectContext, ProjectDiscoverer, ReleaseStateIO, VersionSettingsInput,
     VersionTrackingDependencyWriter, WorkspaceVersionManager,
 };
 
@@ -160,20 +161,33 @@ impl MockProjectProvider {
         let project = CargoProject::new(root, ProjectKind::VirtualWorkspace, pkg_infos);
         Self::new(project)
     }
+
+    #[must_use]
+    pub fn loaded_project(&self) -> LoadedProject {
+        LoadedProject::new(
+            self.project.clone(),
+            self.root_config.clone(),
+            HashMap::new(),
+        )
+    }
 }
 
-impl ProjectProvider for MockProjectProvider {
+impl ProjectDiscoverer for MockProjectProvider {
     fn discover_project(&self, _start_path: &Path) -> Result<CargoProject> {
         Ok(self.project.clone())
     }
+}
 
+impl ChangesetConfigLoader for MockProjectProvider {
     fn load_configs(
         &self,
         _project: &CargoProject,
     ) -> Result<(RootChangesetConfig, HashMap<String, PackageChangesetConfig>)> {
         Ok((self.root_config.clone(), HashMap::new()))
     }
+}
 
+impl ChangesetDirectoryProvider for MockProjectProvider {
     fn ensure_changeset_dir(
         &self,
         _project: &CargoProject,
@@ -181,7 +195,9 @@ impl ProjectProvider for MockProjectProvider {
     ) -> Result<PathBuf> {
         Ok(self.changeset_dir.clone())
     }
+}
 
+impl AdditionalPackageDiscoverer for MockProjectProvider {
     fn discover_additional_packages(
         &self,
         _project_root: &Path,

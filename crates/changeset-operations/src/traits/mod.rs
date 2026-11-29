@@ -8,7 +8,7 @@ mod init_interaction;
 mod interaction;
 mod manage_interaction;
 mod manifest_writer;
-mod project_provider;
+mod project;
 mod release_state_io;
 mod version_tracking_dependency_writer;
 
@@ -39,6 +39,9 @@ pub use manifest_writer::{
     InheritedVersionWriter, LockfileUpdater, ManifestDependencyWriter, ManifestMetadataWriter,
     ManifestVersionWriter, WorkspaceVersionManager,
 };
-pub use project_provider::{DependencyGraphProvider, ProjectProvider};
+pub use project::{
+    AdditionalPackageDiscoverer, ChangesetConfigLoader, ChangesetDirectoryProvider,
+    DependencyGraphProvider, ProjectDiscoverer,
+};
 pub use release_state_io::ReleaseStateIO;
 pub use version_tracking_dependency_writer::VersionTrackingDependencyWriter;

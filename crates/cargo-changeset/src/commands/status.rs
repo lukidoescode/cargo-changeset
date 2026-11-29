@@ -4,7 +4,7 @@ use changeset_operations::operations::StatusOperation;
 use changeset_operations::providers::{
     FileSystemChangesetIO, FileSystemManifestWriter, FileSystemProjectProvider,
 };
-use changeset_operations::traits::ProjectProvider;
+use changeset_operations::traits::ProjectDiscoverer;
 
 use crate::error::Result;
 use crate::output::{CliWriter, PlainTextStatusFormatter, StatusFormatter};

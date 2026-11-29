@@ -12,7 +12,8 @@ use indexmap::IndexMap;
 use crate::Result;
 use crate::planner::VersionPlanner;
 use crate::traits::{
-    ChangesetReader, DependencyGraphProvider, InheritedVersionChecker, ProjectProvider,
+    AdditionalPackageDiscoverer, ChangesetConfigLoader, ChangesetReader, DependencyGraphProvider,
+    InheritedVersionChecker, ProjectDiscoverer,
 };
 use crate::types::PackageVersion;
 
@@ -49,7 +50,10 @@ pub struct StatusOperation<P, R, I> {
 
 impl<P, R, I> StatusOperation<P, R, I>
 where
-    P: ProjectProvider + DependencyGraphProvider,
+    P: ProjectDiscoverer
+        + ChangesetConfigLoader
+        + AdditionalPackageDiscoverer
+        + DependencyGraphProvider,
     R: ChangesetReader,
     I: InheritedVersionChecker,
 {
@@ -225,7 +229,10 @@ mod tests {
         changeset_reader: R,
     ) -> StatusOperation<P, R, MockInheritedVersionChecker>
     where
-        P: ProjectProvider + DependencyGraphProvider,
+        P: ProjectDiscoverer
+            + ChangesetConfigLoader
+            + AdditionalPackageDiscoverer
+            + DependencyGraphProvider,
         R: ChangesetReader,
     {
         StatusOperation::new(

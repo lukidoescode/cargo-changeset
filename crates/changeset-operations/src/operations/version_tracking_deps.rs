@@ -9,7 +9,7 @@ use gset::Getset;
 
 use crate::Result;
 use crate::error::OperationError;
-use crate::traits::{ProjectProvider, VersionTrackingDependencyWriter};
+use crate::traits::{ChangesetConfigLoader, ProjectDiscoverer, VersionTrackingDependencyWriter};
 
 pub struct VersionTrackingDependencyAddInput {
     package_name: String,
@@ -88,7 +88,7 @@ pub struct VersionTrackingDependencyAddOperation<P, W> {
 
 impl<P, W> VersionTrackingDependencyAddOperation<P, W>
 where
-    P: ProjectProvider,
+    P: ProjectDiscoverer + ChangesetConfigLoader,
     W: VersionTrackingDependencyWriter,
 {
     #[must_use]
@@ -162,7 +162,7 @@ pub struct VersionTrackingDependencyRemoveOperation<P, W> {
 
 impl<P, W> VersionTrackingDependencyRemoveOperation<P, W>
 where
-    P: ProjectProvider,
+    P: ProjectDiscoverer + ChangesetConfigLoader,
     W: VersionTrackingDependencyWriter,
 {
     #[must_use]
@@ -226,7 +226,7 @@ pub struct VersionTrackingDependencyListOperation<P> {
 
 impl<P> VersionTrackingDependencyListOperation<P>
 where
-    P: ProjectProvider,
+    P: ProjectDiscoverer + ChangesetConfigLoader,
 {
     #[must_use]
     pub fn new(project_provider: P) -> Self {

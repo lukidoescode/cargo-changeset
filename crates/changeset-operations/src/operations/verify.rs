@@ -10,8 +10,8 @@ use gset::Getset;
 
 use crate::Result;
 use crate::traits::{
-    ChangesetReader, DependencyGraphProvider, GitDiffProvider, GitStatusProvider,
-    GitWorkdirDiffProvider, ProjectProvider,
+    AdditionalPackageDiscoverer, ChangesetConfigLoader, ChangesetReader, DependencyGraphProvider,
+    GitDiffProvider, GitStatusProvider, GitWorkdirDiffProvider, ProjectDiscoverer,
 };
 use crate::verification::rules::{CoverageRule, DeletedChangesetsRule, NoneBumpDisallowedRule};
 use crate::verification::{VerificationContext, VerificationEngine, VerificationResult};
@@ -73,7 +73,10 @@ pub struct VerifyOperation<P, G, R> {
 
 impl<P, G, R> VerifyOperation<P, G, R>
 where
-    P: ProjectProvider + DependencyGraphProvider,
+    P: ProjectDiscoverer
+        + ChangesetConfigLoader
+        + AdditionalPackageDiscoverer
+        + DependencyGraphProvider,
     G: GitDiffProvider + GitWorkdirDiffProvider + GitStatusProvider,
     R: ChangesetReader,
 {

@@ -7,8 +7,8 @@ use changeset_operations::operations::{
 };
 use changeset_operations::providers::{FileSystemManifestWriter, FileSystemProjectProvider};
 use changeset_operations::traits::{
-    ChangelogSettingsInput, FilteringSettingsInput, GitSettingsInput, InitInteractionProvider,
-    ProjectContext, ProjectProvider, VersionSettingsInput,
+    ChangelogSettingsInput, ChangesetConfigLoader, FilteringSettingsInput, GitSettingsInput,
+    InitInteractionProvider, ProjectContext, ProjectDiscoverer, VersionSettingsInput,
 };
 use changeset_project::ProjectKind;
 

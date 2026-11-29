@@ -19,7 +19,8 @@ use changeset_operations::operations::{
 };
 use changeset_operations::providers::{FileSystemManifestWriter, FileSystemProjectProvider};
 use changeset_operations::traits::{
-    AdditionalPackageField, AdditionalPackageInteractionProvider, MenuSelection, ProjectProvider,
+    AdditionalPackageField, AdditionalPackageInteractionProvider, ChangesetConfigLoader,
+    MenuSelection, ProjectDiscoverer,
 };
 
 use crate::environment::is_interactive;
