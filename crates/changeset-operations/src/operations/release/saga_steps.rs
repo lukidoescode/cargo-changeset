@@ -8,7 +8,7 @@ use tracing::debug;
 
 use super::context::ReleaseSagaContext;
 use super::saga_data::{
-    DependencyUpdate, InheritingManifest, ManifestUpdate, ReleaseSagaData,
+    DependencyUpdate, InheritingPackage, ManifestUpdate, ReleaseSagaData,
     VersionTrackingWriteRecord,
 };
 use super::tag_naming::ReleaseTagNamer;
@@ -69,13 +69,13 @@ where
         input: Self::Input,
     ) -> Result<Self::Output, Self::Error> {
         if let Some(conversion) = &input.workspace_version_conversion {
-            for (index, manifest) in conversion.inheriting_manifests.iter().enumerate() {
+            for (index, package) in conversion.inheriting_packages.iter().enumerate() {
                 if let Err(error) = convert_inherited_version(
                     ctx.manifest_writer(),
-                    &manifest.manifest_path,
+                    &package.manifest_path,
                     &conversion.workspace_version,
                 ) {
-                    let attempted = &conversion.inheriting_manifests[..=index];
+                    let attempted = &conversion.inheriting_packages[..=index];
                     return Err(roll_back_conversion(
                         ctx.manifest_writer(),
                         attempted,
@@ -90,11 +90,11 @@ where
     fn compensate(&self, ctx: &Self::Context, input: Self::Input) -> Result<(), Self::Error> {
         if let Some(conversion) = &input.workspace_version_conversion {
             debug!(
-                count = conversion.inheriting_manifests.len(),
+                count = conversion.inheriting_packages.len(),
                 "restoring inheriting manifests from snapshots"
             );
             let failures =
-                restore_manifest_snapshots(ctx.manifest_writer(), &conversion.inheriting_manifests);
+                restore_manifest_snapshots(ctx.manifest_writer(), &conversion.inheriting_packages);
             if !failures.is_empty() {
                 return Err(OperationError::ManifestRestoreFailed { failures });
             }
@@ -746,9 +746,9 @@ where
             files.push(input.root_manifest_path().clone());
             files.extend(
                 conversion
-                    .inheriting_manifests
+                    .inheriting_packages
                     .iter()
-                    .map(|manifest| manifest.manifest_path.clone()),
+                    .map(|package| package.manifest_path.clone()),
             );
         }
 
@@ -1122,7 +1122,7 @@ fn convert_inherited_version(
 
 fn roll_back_conversion(
     writer: &impl ManifestSnapshotIO,
-    attempted: &[InheritingManifest],
+    attempted: &[InheritingPackage],
     error: OperationError,
 ) -> OperationError {
     let restore_failures = restore_manifest_snapshots(writer, attempted);
@@ -1138,16 +1138,16 @@ fn roll_back_conversion(
 
 fn restore_manifest_snapshots(
     writer: &impl ManifestSnapshotIO,
-    manifests: &[InheritingManifest],
+    packages: &[InheritingPackage],
 ) -> Vec<ManifestRestoreFailure> {
-    manifests
+    packages
         .iter()
-        .filter_map(|manifest| {
+        .filter_map(|package| {
             writer
-                .restore_manifest(&manifest.manifest_path, &manifest.original_content)
+                .restore_manifest(&package.manifest_path, &package.original_content)
                 .err()
                 .map(|error| ManifestRestoreFailure {
-                    manifest_path: manifest.manifest_path.clone(),
+                    manifest_path: package.manifest_path.clone(),
                     error: Box::new(error),
                 })
         })
@@ -1251,8 +1251,9 @@ mod tests {
     const PKG_A_MANIFEST: &str = "/mock/project/crates/pkg-a/Cargo.toml";
     const PKG_B_MANIFEST: &str = "/mock/project/crates/pkg-b/Cargo.toml";
 
-    fn make_test_snapshot(manifest_path: &str) -> InheritingManifest {
-        InheritingManifest {
+    fn make_test_snapshot(name: &str, manifest_path: &str) -> InheritingPackage {
+        InheritingPackage {
+            name: name.to_string(),
             manifest_path: PathBuf::from(manifest_path),
             original_content: format!("original {manifest_path}").into_bytes(),
         }
@@ -1261,21 +1262,21 @@ mod tests {
     fn make_test_conversion(workspace_version: &str) -> WorkspaceVersionConversion {
         WorkspaceVersionConversion {
             workspace_version: workspace_version.parse().expect("valid version"),
-            inheriting_manifests: vec![
-                make_test_snapshot(PKG_A_MANIFEST),
-                make_test_snapshot(PKG_B_MANIFEST),
+            inheriting_packages: vec![
+                make_test_snapshot("pkg-a", PKG_A_MANIFEST),
+                make_test_snapshot("pkg-b", PKG_B_MANIFEST),
             ],
         }
     }
 
     fn snapshot_entries(conversion: &WorkspaceVersionConversion) -> Vec<(PathBuf, Vec<u8>)> {
         conversion
-            .inheriting_manifests
+            .inheriting_packages
             .iter()
-            .map(|manifest| {
+            .map(|package| {
                 (
-                    manifest.manifest_path.clone(),
-                    manifest.original_content.clone(),
+                    package.manifest_path.clone(),
+                    package.original_content.clone(),
                 )
             })
             .collect()
@@ -1426,7 +1427,8 @@ mod tests {
         let manifest_writer = Arc::new(FileSystemManifestWriter::new());
         let conversion = WorkspaceVersionConversion {
             workspace_version: "1.0.0".parse()?,
-            inheriting_manifests: vec![InheritingManifest {
+            inheriting_packages: vec![InheritingPackage {
+                name: "pkg-a".to_string(),
                 original_content: manifest_writer.read_manifest(&manifest_path)?,
                 manifest_path: manifest_path.clone(),
             }],

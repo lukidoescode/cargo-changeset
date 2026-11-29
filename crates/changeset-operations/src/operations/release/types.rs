@@ -261,6 +261,19 @@ impl InheritedVersionConversion {
     }
 }
 
+impl From<&WorkspaceVersionConversion> for InheritedVersionConversion {
+    fn from(conversion: &WorkspaceVersionConversion) -> Self {
+        Self::new(
+            conversion.workspace_version.clone(),
+            conversion
+                .inheriting_packages
+                .iter()
+                .map(|package| package.name.clone())
+                .collect(),
+        )
+    }
+}
+
 #[must_use]
 #[derive(Debug, Clone, Getset)]
 pub struct ReleaseOutput {
@@ -348,7 +361,6 @@ pub(super) struct ReleaseContext<'a> {
     pub(super) classification: ReleaseClassification,
     pub(super) git_options: GitOptions,
     pub(super) tag_namer: &'static dyn ReleaseTagNamer,
-    pub(super) inherited_packages: Vec<String>,
     pub(super) workspace_version_conversion: Option<WorkspaceVersionConversion>,
     pub(super) additional_packages: Vec<PackageInfo>,
     pub(super) all_packages: Vec<PackageInfo>,

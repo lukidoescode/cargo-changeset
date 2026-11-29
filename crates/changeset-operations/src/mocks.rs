@@ -1169,15 +1169,6 @@ impl ManifestDependencyWriter for MockManifestWriter {
 }
 
 impl WorkspaceVersionManager for MockManifestWriter {
-    fn read_workspace_version(&self, _manifest_path: &Path) -> Result<Option<Version>> {
-        Ok(self
-            .state
-            .lock()
-            .expect("lock poisoned")
-            .workspace_version
-            .clone())
-    }
-
     fn remove_workspace_version(&self, _manifest_path: &Path) -> Result<()> {
         let mut state = self.state.lock().expect("lock poisoned");
         state.removed_workspace_version = true;
@@ -1356,7 +1347,6 @@ impl_arc_delegation! {
 
 impl_arc_delegation! {
     impl WorkspaceVersionManager for Arc<MockManifestWriter> {
-        fn read_workspace_version(&self, manifest_path: &Path) -> Result<Option<Version>>;
         fn remove_workspace_version(&self, manifest_path: &Path) -> Result<()>;
         fn write_workspace_version(&self, manifest_path: &Path, version: &Version) -> Result<()>;
     }

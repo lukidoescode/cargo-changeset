@@ -66,7 +66,8 @@ pub(super) struct VersionTrackingWriteRecord {
 }
 
 #[derive(Debug, Clone)]
-pub(super) struct InheritingManifest {
+pub(super) struct InheritingPackage {
+    pub(super) name: String,
     pub(super) manifest_path: PathBuf,
     pub(super) original_content: Vec<u8>,
 }
@@ -74,7 +75,7 @@ pub(super) struct InheritingManifest {
 #[derive(Debug, Clone)]
 pub(super) struct WorkspaceVersionConversion {
     pub(super) workspace_version: Version,
-    pub(super) inheriting_manifests: Vec<InheritingManifest>,
+    pub(super) inheriting_packages: Vec<InheritingPackage>,
 }
 
 #[derive(Debug, Clone, Default, Getset)]

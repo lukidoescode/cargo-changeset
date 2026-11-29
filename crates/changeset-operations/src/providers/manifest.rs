@@ -66,14 +66,6 @@ impl ManifestDependencyWriter for FileSystemManifestWriter {
 }
 
 impl WorkspaceVersionManager for FileSystemManifestWriter {
-    fn read_workspace_version(&self, manifest_path: &Path) -> Result<Option<Version>> {
-        match changeset_manifest::read_workspace_version(manifest_path) {
-            Ok(version) => Ok(Some(version)),
-            Err(changeset_manifest::ManifestError::MissingField { .. }) => Ok(None),
-            Err(e) => Err(e.into()),
-        }
-    }
-
     fn remove_workspace_version(&self, manifest_path: &Path) -> Result<()> {
         Ok(changeset_manifest::remove_workspace_version(manifest_path)?)
     }

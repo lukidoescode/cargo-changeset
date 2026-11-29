@@ -10,7 +10,7 @@ use indexmap::IndexMap;
 use super::classifiers::{self, EarlyReturnDecision};
 use super::context::ReleaseSagaContext;
 use super::saga_data::{
-    AdditionalManifestInfo, InheritingManifest, ReleaseSagaData, SagaReleaseOptions,
+    AdditionalManifestInfo, InheritingPackage, ReleaseSagaData, SagaReleaseOptions,
     VersionTrackingWrite, WorkspaceVersionConversion,
 };
 use super::saga_steps::{
@@ -21,8 +21,8 @@ use super::saga_steps::{
 };
 use super::tag_naming::tag_namer_for;
 use super::types::{
-    ChangelogUpdate, GitOptions, InheritedVersionConversion, PrepareResult, ReleaseClassification,
-    ReleaseContext, ReleaseInput, ReleaseOutcome, ReleaseOutput, ReleasePlan,
+    ChangelogUpdate, GitOptions, PrepareResult, ReleaseClassification, ReleaseContext,
+    ReleaseInput, ReleaseOutcome, ReleaseOutput, ReleasePlan,
 };
 use super::validator::{ReleaseCliInput, ReleaseValidator};
 use crate::error::OperationError;
@@ -284,7 +284,6 @@ where
             },
             git_options,
             tag_namer,
-            inherited_packages,
             workspace_version_conversion,
             additional_packages,
             all_packages,
@@ -414,8 +413,8 @@ where
             changelog_updates,
             None,
         );
-        let output = match summarize_inherited_version_conversion(context) {
-            Some(conversion) => output.with_inherited_version_conversion(conversion),
+        let output = match &context.workspace_version_conversion {
+            Some(conversion) => output.with_inherited_version_conversion(conversion.into()),
             None => output,
         };
 
@@ -595,12 +594,13 @@ fn collect_workspace_version_conversion(
         return Ok(None);
     };
     let workspace_version = first.version().clone();
-    let inheriting_manifests = inheriting
+    let inheriting_packages = inheriting
         .iter()
         .map(|pkg| {
             let manifest_path = pkg.path().join(CARGO_MANIFEST_FILENAME);
             let original_content = snapshots.read_manifest(&manifest_path)?;
-            Ok(InheritingManifest {
+            Ok(InheritingPackage {
+                name: pkg.name().clone(),
                 manifest_path,
                 original_content,
             })
@@ -608,22 +608,8 @@ fn collect_workspace_version_conversion(
         .collect::<Result<Vec<_>>>()?;
     Ok(Some(WorkspaceVersionConversion {
         workspace_version,
-        inheriting_manifests,
+        inheriting_packages,
     }))
-}
-
-fn summarize_inherited_version_conversion(
-    context: &ReleaseContext,
-) -> Option<InheritedVersionConversion> {
-    context
-        .workspace_version_conversion
-        .as_ref()
-        .map(|conversion| {
-            InheritedVersionConversion::new(
-                conversion.workspace_version.clone(),
-                context.inherited_packages.clone(),
-            )
-        })
 }
 
 fn populate_dependency_update_entries(
@@ -653,6 +639,7 @@ mod tests {
         MockProjectProvider, MockReleaseStateIO, make_changeset,
     };
     use crate::operations::ReleaseInputBuilder;
+    use crate::operations::release::types::InheritedVersionConversion;
     use changeset_core::{BumpType, PrereleaseSpec};
 
     fn default_input() -> ReleaseInput {

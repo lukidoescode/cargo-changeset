@@ -52,13 +52,6 @@ pub trait ManifestDependencyWriter: Send + Sync {
 }
 
 pub trait WorkspaceVersionManager: Send + Sync {
-    /// Returns `Ok(None)` if the workspace version field is not present.
-    ///
-    /// # Errors
-    ///
-    /// Propagates manifest read errors.
-    fn read_workspace_version(&self, manifest_path: &Path) -> Result<Option<Version>>;
-
     /// # Errors
     ///
     /// Propagates manifest write errors.
