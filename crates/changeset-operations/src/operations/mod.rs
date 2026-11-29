@@ -26,7 +26,8 @@ pub use additional_packages::{
     AdditionalPackageListOperation, AdditionalPackageSummaryData,
 };
 pub use init::{
-    InitInput, InitInputBuilder, InitOperation, InitOutput, InitPlan, build_config_from_input,
+    InitDirectoryOperation, InitInput, InitInputBuilder, InitOperation, InitOutput, InitPlan,
+    InteractiveInitPlanner, build_config_from_input,
 };
 pub use manage::{
     GraduationDirectInput, GraduationDirectOperation, GraduationEvent, GraduationManageOperation,

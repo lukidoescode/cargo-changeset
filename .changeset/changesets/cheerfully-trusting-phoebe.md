@@ -1,4 +1,4 @@
 ---
 changeset-operations: major
 ---
-`InitOperation::with_manifest_writer` and `InitOperation::with_interaction_provider` now set the operation's declared writer and interaction provider types instead of changing them, and `InitOperation::execute_simple` works on any configured operation
+Split `InitOperation` by the collaborators each step needs: `InitOperation::new` now takes the manifest writer and only offers `execute_plan`, the new `InitDirectoryOperation` creates the changeset directory without writing configuration (replacing `execute_simple`), and the new `InteractiveInitPlanner` builds an `InitPlan` with interactive prompts (replacing `prepare`); `with_manifest_writer`, `with_interaction_provider`, `execute`, and `execute_simple_plan` are removed

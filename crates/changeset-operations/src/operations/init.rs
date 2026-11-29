@@ -106,7 +106,7 @@ pub struct InitOutput {
 }
 
 impl InitOutput {
-    pub(crate) fn new(
+    fn new(
         changeset_dir: PathBuf,
         created_dir: bool,
         created_gitkeep: bool,
@@ -123,52 +123,27 @@ impl InitOutput {
     }
 }
 
-pub struct InitOperation<P, M = (), I = ()> {
+/// Initializes the changeset directory and its `.gitkeep` file without touching any manifest.
+pub struct InitDirectoryOperation<P> {
     project_provider: P,
-    manifest_writer: Option<M>,
-    interaction_provider: Option<I>,
 }
 
-impl<P, M, I> InitOperation<P, M, I>
+impl<P> InitDirectoryOperation<P>
 where
     P: ChangesetDirectoryProvider,
 {
+    #[must_use]
     pub fn new(project_provider: P) -> Self {
-        Self {
-            project_provider,
-            manifest_writer: None,
-            interaction_provider: None,
-        }
+        Self { project_provider }
     }
 
-    #[must_use]
-    pub fn with_manifest_writer(self, writer: M) -> Self {
-        Self {
-            manifest_writer: Some(writer),
-            ..self
-        }
-    }
-
-    #[must_use]
-    pub fn with_interaction_provider(self, provider: I) -> Self {
-        Self {
-            interaction_provider: Some(provider),
-            ..self
-        }
-    }
-
-    /// Creates the changeset directory and its `.gitkeep` file without writing any configuration.
-    ///
     /// # Errors
     ///
     /// Returns an error if the changeset directory or its `.gitkeep` file cannot be created.
-    pub fn execute_simple_plan(
-        &self,
-        project: &LoadedProject,
-        plan: &InitPlan,
-    ) -> Result<InitOutput> {
+    pub fn execute(&self, project: &LoadedProject) -> Result<InitOutput> {
+        let plan = InitPlan::build(project, InitConfig::default());
         let changeset_dir =
-            create_changeset_dir_with_gitkeep(&self.project_provider, project, plan)?;
+            create_changeset_dir_with_gitkeep(&self.project_provider, project, &plan)?;
 
         Ok(InitOutput::new(
             changeset_dir,
@@ -178,93 +153,97 @@ where
             None,
         ))
     }
+}
 
-    /// # Errors
-    ///
-    /// Returns an error if the changeset directory or its `.gitkeep` file cannot be created.
-    pub fn execute_simple(&self, project: &LoadedProject) -> Result<InitOutput> {
-        let plan = InitPlan::build(project, InitConfig::default());
-        self.execute_simple_plan(project, &plan)
-    }
+/// Carries out an [`InitPlan`]: creates the changeset directory and its `.gitkeep` file, then
+/// writes the plan's configuration to the root manifest unless it is empty.
+pub struct InitOperation<P, M> {
+    project_provider: P,
+    manifest_writer: M,
+}
 
-    /// # Errors
-    ///
-    /// Returns an error if the configuration cannot be built (e.g., interactive prompts fail).
-    pub fn prepare(&self, project: &LoadedProject, input: &InitInput) -> Result<InitPlan>
-    where
-        I: InitInteractionProvider,
-    {
-        let context = ProjectContext::for_project(project.project());
-        let config = self.build_config(input, context)?;
-
-        Ok(InitPlan::build(project, config))
+impl<P, M> InitOperation<P, M>
+where
+    P: ChangesetDirectoryProvider,
+    M: ManifestMetadataWriter,
+{
+    #[must_use]
+    pub fn new(project_provider: P, manifest_writer: M) -> Self {
+        Self {
+            project_provider,
+            manifest_writer,
+        }
     }
 
     /// # Errors
     ///
     /// Returns an error if the changeset directory or its `.gitkeep` file cannot be
     /// created, or the configuration cannot be written.
-    pub fn execute_plan(&self, project: &LoadedProject, plan: &InitPlan) -> Result<InitOutput>
-    where
-        M: ManifestMetadataWriter,
-    {
+    pub fn execute_plan(&self, project: &LoadedProject, plan: &InitPlan) -> Result<InitOutput> {
         let changeset_dir =
             create_changeset_dir_with_gitkeep(&self.project_provider, project, plan)?;
 
-        let wrote_config = if let Some(ref writer) = self.manifest_writer {
-            if plan.config().is_empty() {
-                false
-            } else {
-                let manifest_path = project.project().root().join(CARGO_MANIFEST_FILENAME);
-                writer.write_metadata(&manifest_path, plan.metadata_section(), plan.config())?;
-                true
-            }
+        let config_location = if plan.config().is_empty() {
+            None
         } else {
-            false
+            let manifest_path = project.project().root().join(CARGO_MANIFEST_FILENAME);
+            self.manifest_writer.write_metadata(
+                &manifest_path,
+                plan.metadata_section(),
+                plan.config(),
+            )?;
+            Some(plan.metadata_section())
         };
 
         Ok(InitOutput::new(
             changeset_dir,
             !plan.dir_exists(),
             !plan.gitkeep_exists(),
-            wrote_config,
-            if wrote_config {
-                Some(plan.metadata_section())
-            } else {
-                None
-            },
+            config_location.is_some(),
+            config_location,
         ))
+    }
+}
+
+/// Builds an [`InitPlan`] from [`InitInput`], asking the interaction provider for every settings
+/// group when the input yields no configuration at all.
+pub struct InteractiveInitPlanner<I> {
+    interaction_provider: I,
+}
+
+impl<I> InteractiveInitPlanner<I>
+where
+    I: InitInteractionProvider,
+{
+    #[must_use]
+    pub fn new(interaction_provider: I) -> Self {
+        Self {
+            interaction_provider,
+        }
     }
 
     /// # Errors
     ///
-    /// Returns an error if the configuration cannot be built, the changeset directory
-    /// or its `.gitkeep` file cannot be created, or the configuration cannot be written.
-    pub fn execute(&self, project: &LoadedProject, input: &InitInput) -> Result<InitOutput>
-    where
-        M: ManifestMetadataWriter,
-        I: InitInteractionProvider,
-    {
-        let plan = self.prepare(project, input)?;
-        self.execute_plan(project, &plan)
+    /// Returns an error if the interactive prompts fail or are cancelled.
+    pub fn plan(&self, project: &LoadedProject, input: &InitInput) -> Result<InitPlan> {
+        let context = ProjectContext::for_project(project.project());
+        let config = self.build_config(input, context)?;
+
+        Ok(InitPlan::build(project, config))
     }
 
-    fn build_config(&self, input: &InitInput, context: ProjectContext) -> Result<InitConfig>
-    where
-        I: InitInteractionProvider,
-    {
+    fn build_config(&self, input: &InitInput, context: ProjectContext) -> Result<InitConfig> {
         let mut config = build_config_from_input(input, context);
 
-        if config.is_empty()
-            && let Some(ref provider) = self.interaction_provider
-        {
-            let interactive_input = InitInputBuilder::default()
-                .git_config(provider.configure_git_settings(context)?)
-                .changelog_config(provider.configure_changelog_settings(context)?)
-                .version_config(provider.configure_version_settings()?)
-                .filtering_config(provider.configure_filtering_settings()?)
-                .build()
-                .expect("all fields have defaults");
+        if config.is_empty() {
+            let provider = &self.interaction_provider;
+            let interactive_input = InitInput {
+                defaults: false,
+                git_config: provider.configure_git_settings(context)?,
+                changelog_config: provider.configure_changelog_settings(context)?,
+                version_config: provider.configure_version_settings()?,
+                filtering_config: provider.configure_filtering_settings()?,
+            };
             apply_settings_to_config(&mut config, &interactive_input);
         }
 
@@ -375,6 +354,11 @@ mod tests {
     use super::*;
     use crate::mocks::{MockInitInteractionProvider, MockManifestWriter, MockProjectProvider};
 
+    fn plan_from_input(loaded: &LoadedProject, input: &InitInput) -> InitPlan {
+        let context = ProjectContext::for_project(loaded.project());
+        InitPlan::build(loaded, build_config_from_input(input, context))
+    }
+
     #[test]
     fn returns_changeset_dir_path() {
         let dir = tempfile::tempdir().expect("create temp dir");
@@ -385,10 +369,10 @@ mod tests {
             .with_project_root(dir.path().to_path_buf());
         let loaded = project_provider.loaded_project();
 
-        let operation: InitOperation<_> = InitOperation::new(project_provider);
+        let operation = InitDirectoryOperation::new(project_provider);
 
         let result = operation
-            .execute_simple(&loaded)
+            .execute(&loaded)
             .expect("InitOperation failed for single-package project");
 
         assert_eq!(result.changeset_dir(), &changeset_dir);
@@ -405,10 +389,10 @@ mod tests {
                 .with_project_root(dir.path().to_path_buf());
         let loaded = project_provider.loaded_project();
 
-        let operation: InitOperation<_> = InitOperation::new(project_provider);
+        let operation = InitDirectoryOperation::new(project_provider);
 
         let result = operation
-            .execute_simple(&loaded)
+            .execute(&loaded)
             .expect("InitOperation failed for workspace project");
 
         assert!(
@@ -429,11 +413,9 @@ mod tests {
             .with_project_root(dir.path().to_path_buf());
         let loaded = project_provider.loaded_project();
 
-        let operation: InitOperation<_> = InitOperation::new(project_provider);
+        let operation = InitDirectoryOperation::new(project_provider);
 
-        let result = operation
-            .execute_simple(&loaded)
-            .expect("InitOperation failed");
+        let result = operation.execute(&loaded).expect("InitOperation failed");
 
         assert!(result.created_gitkeep());
         assert!(changeset_dir.join(".gitkeep").exists());
@@ -449,10 +431,8 @@ mod tests {
             .with_project_root(dir.path().to_path_buf());
         let loaded = project_provider.loaded_project();
 
-        let operation: InitOperation<_> = InitOperation::new(project_provider);
-        let result = operation
-            .execute_simple(&loaded)
-            .expect("InitOperation failed");
+        let operation = InitDirectoryOperation::new(project_provider);
+        let result = operation.execute(&loaded).expect("InitOperation failed");
 
         assert!(!result.created_dir());
         assert!(result.created_gitkeep());
@@ -469,11 +449,8 @@ mod tests {
             .with_project_root(dir.path().to_path_buf());
         let loaded = project_provider.loaded_project();
         let manifest_writer = Arc::new(MockManifestWriter::new());
-        let interaction_provider = Arc::new(MockInitInteractionProvider::new());
 
-        let operation = InitOperation::new(project_provider)
-            .with_manifest_writer(Arc::clone(&manifest_writer))
-            .with_interaction_provider(Arc::clone(&interaction_provider));
+        let operation = InitOperation::new(project_provider, Arc::clone(&manifest_writer));
 
         let input = InitInputBuilder::default()
             .defaults(true)
@@ -481,7 +458,7 @@ mod tests {
             .expect("all fields have defaults");
 
         let result = operation
-            .execute(&loaded, &input)
+            .execute_plan(&loaded, &plan_from_input(&loaded, &input))
             .expect("InitOperation failed");
 
         assert!(result.wrote_config());
@@ -506,11 +483,8 @@ mod tests {
             .with_project_root(dir.path().to_path_buf());
         let loaded = project_provider.loaded_project();
         let manifest_writer = Arc::new(MockManifestWriter::new());
-        let interaction_provider = Arc::new(MockInitInteractionProvider::new());
 
-        let operation = InitOperation::new(project_provider)
-            .with_manifest_writer(Arc::clone(&manifest_writer))
-            .with_interaction_provider(Arc::clone(&interaction_provider));
+        let operation = InitOperation::new(project_provider, Arc::clone(&manifest_writer));
 
         let input = InitInputBuilder::default()
             .git_config(Some(GitSettingsInput {
@@ -534,7 +508,7 @@ mod tests {
             .expect("all fields have defaults");
 
         let result = operation
-            .execute(&loaded, &input)
+            .execute_plan(&loaded, &plan_from_input(&loaded, &input))
             .expect("InitOperation failed");
 
         assert!(result.wrote_config());
@@ -564,11 +538,8 @@ mod tests {
             .with_project_root(dir.path().to_path_buf());
         let loaded = project_provider.loaded_project();
         let manifest_writer = Arc::new(MockManifestWriter::new());
-        let interaction_provider = Arc::new(MockInitInteractionProvider::new());
 
-        let operation = InitOperation::new(project_provider)
-            .with_manifest_writer(Arc::clone(&manifest_writer))
-            .with_interaction_provider(Arc::clone(&interaction_provider));
+        let operation = InitOperation::new(project_provider, Arc::clone(&manifest_writer));
 
         let input = InitInputBuilder::default()
             .git_config(Some(GitSettingsInput {
@@ -583,7 +554,7 @@ mod tests {
             .expect("all fields have defaults");
 
         let result = operation
-            .execute(&loaded, &input)
+            .execute_plan(&loaded, &plan_from_input(&loaded, &input))
             .expect("InitOperation failed");
 
         assert!(result.wrote_config());
@@ -607,16 +578,16 @@ mod tests {
             .with_project_root(dir.path().to_path_buf());
         let loaded = project_provider.loaded_project();
         let manifest_writer = Arc::new(MockManifestWriter::new());
-        let interaction_provider = Arc::new(MockInitInteractionProvider::all_defaults());
+        let interaction_provider = MockInitInteractionProvider::all_defaults();
 
-        let operation = InitOperation::new(project_provider)
-            .with_manifest_writer(Arc::clone(&manifest_writer))
-            .with_interaction_provider(Arc::clone(&interaction_provider));
+        let planner = InteractiveInitPlanner::new(interaction_provider);
+        let operation = InitOperation::new(project_provider, Arc::clone(&manifest_writer));
 
         let input = InitInput::default();
 
+        let plan = planner.plan(&loaded, &input).expect("planning failed");
         let result = operation
-            .execute(&loaded, &input)
+            .execute_plan(&loaded, &plan)
             .expect("InitOperation failed");
 
         assert!(result.wrote_config());
@@ -640,21 +611,19 @@ mod tests {
             .with_project_root(dir.path().to_path_buf());
         let loaded = project_provider.loaded_project();
         let manifest_writer = Arc::new(MockManifestWriter::new());
-        let interaction_provider = Arc::new(
-            MockInitInteractionProvider::new()
-                .with_git_settings(Some(GitSettingsInput::default()))
-                .with_changelog_settings(None)
-                .with_version_settings(None),
-        );
+        let interaction_provider = MockInitInteractionProvider::new()
+            .with_git_settings(Some(GitSettingsInput::default()))
+            .with_changelog_settings(None)
+            .with_version_settings(None);
 
-        let operation = InitOperation::new(project_provider)
-            .with_manifest_writer(Arc::clone(&manifest_writer))
-            .with_interaction_provider(Arc::clone(&interaction_provider));
+        let planner = InteractiveInitPlanner::new(interaction_provider);
+        let operation = InitOperation::new(project_provider, Arc::clone(&manifest_writer));
 
         let input = InitInput::default();
 
+        let plan = planner.plan(&loaded, &input).expect("planning failed");
         let result = operation
-            .execute(&loaded, &input)
+            .execute_plan(&loaded, &plan)
             .expect("InitOperation failed");
 
         assert!(result.wrote_config());
@@ -677,16 +646,16 @@ mod tests {
             .with_project_root(dir.path().to_path_buf());
         let loaded = project_provider.loaded_project();
         let manifest_writer = Arc::new(MockManifestWriter::new());
-        let interaction_provider = Arc::new(MockInitInteractionProvider::all_skipped());
+        let interaction_provider = MockInitInteractionProvider::all_skipped();
 
-        let operation = InitOperation::new(project_provider)
-            .with_manifest_writer(Arc::clone(&manifest_writer))
-            .with_interaction_provider(Arc::clone(&interaction_provider));
+        let planner = InteractiveInitPlanner::new(interaction_provider);
+        let operation = InitOperation::new(project_provider, Arc::clone(&manifest_writer));
 
         let input = InitInput::default();
 
+        let plan = planner.plan(&loaded, &input).expect("planning failed");
         let result = operation
-            .execute(&loaded, &input)
+            .execute_plan(&loaded, &plan)
             .expect("InitOperation failed");
 
         assert!(!result.wrote_config());
@@ -694,6 +663,25 @@ mod tests {
 
         let written = manifest_writer.written_metadata();
         assert!(written.is_empty());
+    }
+
+    #[test]
+    fn interactive_planner_does_not_prompt_when_input_yields_config() {
+        let loaded = MockProjectProvider::single_package("my-crate", "1.0.0").loaded_project();
+        let planner = InteractiveInitPlanner::new(MockInitInteractionProvider::all_defaults());
+        let input = InitInputBuilder::default()
+            .git_config(Some(GitSettingsInput {
+                commit: false,
+                ..Default::default()
+            }))
+            .build()
+            .expect("all fields have defaults");
+
+        let plan = planner.plan(&loaded, &input).expect("planning failed");
+
+        assert_eq!(plan.config().commit, Some(false));
+        assert!(plan.config().changelog.is_none());
+        assert!(plan.config().zero_version_behavior.is_none());
     }
 
     #[test]
@@ -707,11 +695,8 @@ mod tests {
                 .with_project_root(dir.path().to_path_buf());
         let loaded = project_provider.loaded_project();
         let manifest_writer = Arc::new(MockManifestWriter::new());
-        let interaction_provider = Arc::new(MockInitInteractionProvider::new());
 
-        let operation = InitOperation::new(project_provider)
-            .with_manifest_writer(Arc::clone(&manifest_writer))
-            .with_interaction_provider(Arc::clone(&interaction_provider));
+        let operation = InitOperation::new(project_provider, Arc::clone(&manifest_writer));
 
         let input = InitInputBuilder::default()
             .defaults(true)
@@ -719,7 +704,7 @@ mod tests {
             .expect("all fields have defaults");
 
         let result = operation
-            .execute(&loaded, &input)
+            .execute_plan(&loaded, &plan_from_input(&loaded, &input))
             .expect("InitOperation failed");
 
         assert!(result.wrote_config());
@@ -741,11 +726,8 @@ mod tests {
             .with_project_root(dir.path().to_path_buf());
         let loaded = project_provider.loaded_project();
         let manifest_writer = Arc::new(MockManifestWriter::new());
-        let interaction_provider = Arc::new(MockInitInteractionProvider::new());
 
-        let operation = InitOperation::new(project_provider)
-            .with_manifest_writer(Arc::clone(&manifest_writer))
-            .with_interaction_provider(Arc::clone(&interaction_provider));
+        let operation = InitOperation::new(project_provider, Arc::clone(&manifest_writer));
 
         let input = InitInputBuilder::default()
             .defaults(true)
@@ -753,7 +735,7 @@ mod tests {
             .expect("all fields have defaults");
 
         let result = operation
-            .execute(&loaded, &input)
+            .execute_plan(&loaded, &plan_from_input(&loaded, &input))
             .expect("InitOperation failed");
 
         assert!(result.wrote_config());
@@ -959,24 +941,22 @@ mod tests {
             .with_project_root(dir.path().to_path_buf());
         let loaded = project_provider.loaded_project();
         let manifest_writer = Arc::new(MockManifestWriter::new());
-        let interaction_provider = Arc::new(
-            MockInitInteractionProvider::new()
-                .with_git_settings(Some(GitSettingsInput::default()))
-                .with_changelog_settings(None)
-                .with_version_settings(None)
-                .with_filtering_settings(Some(FilteringSettingsInput {
-                    ignored_files: vec!["*.lock".to_string()],
-                })),
-        );
+        let interaction_provider = MockInitInteractionProvider::new()
+            .with_git_settings(Some(GitSettingsInput::default()))
+            .with_changelog_settings(None)
+            .with_version_settings(None)
+            .with_filtering_settings(Some(FilteringSettingsInput {
+                ignored_files: vec!["*.lock".to_string()],
+            }));
 
-        let operation = InitOperation::new(project_provider)
-            .with_manifest_writer(Arc::clone(&manifest_writer))
-            .with_interaction_provider(Arc::clone(&interaction_provider));
+        let planner = InteractiveInitPlanner::new(interaction_provider);
+        let operation = InitOperation::new(project_provider, Arc::clone(&manifest_writer));
 
         let input = InitInput::default();
 
+        let plan = planner.plan(&loaded, &input).expect("planning failed");
         let result = operation
-            .execute(&loaded, &input)
+            .execute_plan(&loaded, &plan)
             .expect("InitOperation failed");
 
         assert!(result.wrote_config());
@@ -997,11 +977,8 @@ mod tests {
             .with_project_root(dir.path().to_path_buf());
         let loaded = project_provider.loaded_project();
         let manifest_writer = Arc::new(MockManifestWriter::new());
-        let interaction_provider = Arc::new(MockInitInteractionProvider::new());
 
-        let operation = InitOperation::new(project_provider)
-            .with_manifest_writer(Arc::clone(&manifest_writer))
-            .with_interaction_provider(Arc::clone(&interaction_provider));
+        let operation = InitOperation::new(project_provider, Arc::clone(&manifest_writer));
 
         let input = InitInputBuilder::default()
             .git_config(Some(GitSettingsInput {
@@ -1016,7 +993,7 @@ mod tests {
             .expect("all fields have defaults");
 
         let _ = operation
-            .execute(&loaded, &input)
+            .execute_plan(&loaded, &plan_from_input(&loaded, &input))
             .expect("InitOperation failed");
 
         let written = manifest_writer.written_metadata();

@@ -1,4 +1,4 @@
 ---
 cargo-changeset: none
 ---
-Adapt to the consolidated `InitOperation` builder
+Adapt to the split `InitOperation` API

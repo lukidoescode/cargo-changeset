@@ -53,9 +53,7 @@ pub(super) fn run(args: InitArgs, start_path: &Path, writer: &dyn CliWriter) -> 
         return Ok(());
     }
 
-    let operation = InitOperation::new(project_provider)
-        .with_manifest_writer(manifest_writer)
-        .with_interaction_provider(interaction_provider);
+    let operation = InitOperation::new(project_provider, manifest_writer);
 
     let output = operation.execute_plan(&loaded, &plan)?;
 
