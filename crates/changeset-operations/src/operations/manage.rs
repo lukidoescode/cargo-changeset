@@ -10,6 +10,58 @@ use crate::traits::{
 };
 use crate::{LoadedProject, Result};
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PrereleaseEvent {
+    DisplayState(Vec<(String, String)>),
+    Added { crate_name: String, tag: String },
+    Removed { crate_name: String },
+    MovedToGraduation { crate_name: String },
+    AllPackagesInPrerelease,
+    NoPrereleasePackages,
+    NoEligibleForGraduation,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GraduationEvent {
+    DisplayState(Vec<String>),
+    Added { crate_name: String },
+    Removed { crate_name: String },
+    NoEligibleForGraduation,
+    NoGraduationPackages,
+}
+
+pub struct PrereleaseDirectInput {
+    add: Vec<String>,
+    remove: Vec<String>,
+    graduate: Vec<String>,
+    list: bool,
+}
+
+impl PrereleaseDirectInput {
+    #[must_use]
+    pub fn new(add: Vec<String>, remove: Vec<String>, graduate: Vec<String>, list: bool) -> Self {
+        Self {
+            add,
+            remove,
+            graduate,
+            list,
+        }
+    }
+}
+
+pub struct GraduationDirectInput {
+    add: Vec<String>,
+    remove: Vec<String>,
+    list: bool,
+}
+
+impl GraduationDirectInput {
+    #[must_use]
+    pub fn new(add: Vec<String>, remove: Vec<String>, list: bool) -> Self {
+        Self { add, remove, list }
+    }
+}
+
 pub struct PrereleaseManageOperation<S, I> {
     release_state_io: S,
     interaction_provider: I,
@@ -400,25 +452,6 @@ where
     }
 }
 
-pub struct PrereleaseDirectInput {
-    add: Vec<String>,
-    remove: Vec<String>,
-    graduate: Vec<String>,
-    list: bool,
-}
-
-impl PrereleaseDirectInput {
-    #[must_use]
-    pub fn new(add: Vec<String>, remove: Vec<String>, graduate: Vec<String>, list: bool) -> Self {
-        Self {
-            add,
-            remove,
-            graduate,
-            list,
-        }
-    }
-}
-
 pub struct GraduationDirectOperation<S> {
     release_state_io: S,
 }
@@ -483,39 +516,6 @@ where
 
         Ok(events)
     }
-}
-
-pub struct GraduationDirectInput {
-    add: Vec<String>,
-    remove: Vec<String>,
-    list: bool,
-}
-
-impl GraduationDirectInput {
-    #[must_use]
-    pub fn new(add: Vec<String>, remove: Vec<String>, list: bool) -> Self {
-        Self { add, remove, list }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PrereleaseEvent {
-    DisplayState(Vec<(String, String)>),
-    Added { crate_name: String, tag: String },
-    Removed { crate_name: String },
-    MovedToGraduation { crate_name: String },
-    AllPackagesInPrerelease,
-    NoPrereleasePackages,
-    NoEligibleForGraduation,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum GraduationEvent {
-    DisplayState(Vec<String>),
-    Added { crate_name: String },
-    Removed { crate_name: String },
-    NoEligibleForGraduation,
-    NoGraduationPackages,
 }
 
 fn parse_prerelease_entry(input: &str) -> Result<(String, String)> {
