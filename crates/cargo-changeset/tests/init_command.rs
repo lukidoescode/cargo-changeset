@@ -497,7 +497,7 @@ mod reinit_scenarios {
         let changeset_dir = workspace.path().join(".changeset/changesets");
         let files_before: Vec<_> = fs::read_dir(&changeset_dir)
             .expect("read changeset dir")
-            .filter_map(|e| e.ok())
+            .filter_map(Result::ok)
             .filter(|e| e.path().extension().is_some_and(|ext| ext == "md"))
             .collect();
         assert_eq!(files_before.len(), 1);
@@ -511,7 +511,7 @@ mod reinit_scenarios {
 
         let files_after: Vec<_> = fs::read_dir(&changeset_dir)
             .expect("read changeset dir")
-            .filter_map(|e| e.ok())
+            .filter_map(Result::ok)
             .filter(|e| e.path().extension().is_some_and(|ext| ext == "md"))
             .collect();
         assert_eq!(
@@ -561,7 +561,7 @@ mod reinit_scenarios {
         let changeset_dir = workspace.path().join(".changeset/changesets");
         let files: Vec<_> = fs::read_dir(&changeset_dir)
             .expect("read changeset dir")
-            .filter_map(|e| e.ok())
+            .filter_map(Result::ok)
             .filter(|e| e.path().extension().is_some_and(|ext| ext == "md"))
             .collect();
         assert_eq!(
@@ -625,7 +625,7 @@ mod workflow_tests {
 
         let files: Vec<_> = fs::read_dir(&changeset_dir)
             .expect("read changeset dir")
-            .filter_map(|e| e.ok())
+            .filter_map(Result::ok)
             .filter(|e| e.path().extension().is_some_and(|ext| ext == "md"))
             .collect();
 
@@ -1165,6 +1165,63 @@ mod interactive_init_tests {
         let dir = setup_single_package();
 
         let mut session = TerminalSession::spawn(&bin_path(), &dir, &["changeset", "init"]);
+        git_full_flow_answer_release_prompts(&mut session);
+
+        git_full_flow_answer_commit_prompts(&mut session);
+
+        git_full_flow_skip_remaining_sections(&mut session);
+        session.wait_for("Proceed with initialization?");
+        let canonical = dir.path().canonicalize().expect("canonicalize temp dir");
+        session.assert_screen(
+            "final confirmation after git settings",
+            &format!(
+                indoc! {"
+                    Configure git settings? yes
+                    Create git commits on release? yes
+                    Create git tags on release? no
+                    Keep changeset files after release? yes
+                    Select tag format: version-only - Tags like v1.0.0
+                    Default base branch for git comparisons: main
+                    Commit title template (placeholder: {{new-version}}): {{new-version}}
+                    Include version details in commit body? yes
+                    Configure changelog settings? no
+                    Configure version settings? no
+                    Configure file filtering? no
+
+                    === Initialization Summary ===
+
+                    Directory: {}/.changeset (will be created)
+                      - .gitkeep file will be created
+
+                    Configuration to be written to [package.metadata.changeset]:
+                      commit = true
+                      tags = false
+                      keep_changesets = true
+                      tag_format = \"version-only\"
+                      base_branch = \"main\"
+                      commit_title_template = \"{{new-version}}\"
+                      changes_in_body = true
+
+                    Proceed with initialization? [Y/n]"},
+                canonical.display()
+            ),
+        );
+        session.send_raw("y");
+        session.wait_for_exit();
+
+        let cargo_toml =
+            fs::read_to_string(dir.path().join("Cargo.toml")).expect("read Cargo.toml");
+        assert!(
+            cargo_toml.contains("tags = false"),
+            "expected tags = false, got:\n{cargo_toml}"
+        );
+        assert!(
+            cargo_toml.contains("keep-changesets = true"),
+            "expected keep-changesets = true, got:\n{cargo_toml}"
+        );
+    }
+
+    fn git_full_flow_answer_release_prompts(session: &mut TerminalSession) {
         session.wait_for("Configure git settings?");
         session.assert_screen(
             "configure git prompt",
@@ -1202,7 +1259,9 @@ mod interactive_init_tests {
                 Keep changeset files after release? [y/N]"},
         );
         session.send_raw("y");
+    }
 
+    fn git_full_flow_answer_commit_prompts(session: &mut TerminalSession) {
         session.wait_for("Select tag format");
         session.assert_screen(
             "tag format menu",
@@ -1258,7 +1317,9 @@ mod interactive_init_tests {
                 Include version details in commit body? [Y/n]"},
         );
         session.send_raw("y");
+    }
 
+    fn git_full_flow_skip_remaining_sections(session: &mut TerminalSession) {
         session.wait_for("Configure changelog settings?");
         session.assert_screen(
             "changelog section after git",
@@ -1308,20 +1369,28 @@ mod interactive_init_tests {
                 Configure file filtering? [y/N]"},
         );
         session.send_raw("n");
+    }
+
+    #[test]
+    fn interactive_init_git_no_commit_skips_title_and_body() {
+        let dir = setup_single_package();
+
+        let mut session = TerminalSession::spawn(&bin_path(), &dir, &["changeset", "init"]);
+        git_no_commit_answer_git_prompts(&mut session);
+
+        git_no_commit_skip_remaining_sections(&mut session);
         session.wait_for("Proceed with initialization?");
         let canonical = dir.path().canonicalize().expect("canonicalize temp dir");
         session.assert_screen(
-            "final confirmation after git settings",
+            "final confirmation after git no-commit",
             &format!(
                 indoc! {"
                     Configure git settings? yes
-                    Create git commits on release? yes
-                    Create git tags on release? no
-                    Keep changeset files after release? yes
+                    Create git commits on release? no
+                    Create git tags on release? yes
+                    Keep changeset files after release? no
                     Select tag format: version-only - Tags like v1.0.0
                     Default base branch for git comparisons: main
-                    Commit title template (placeholder: {{new-version}}): {{new-version}}
-                    Include version details in commit body? yes
                     Configure changelog settings? no
                     Configure version settings? no
                     Configure file filtering? no
@@ -1332,13 +1401,11 @@ mod interactive_init_tests {
                       - .gitkeep file will be created
 
                     Configuration to be written to [package.metadata.changeset]:
-                      commit = true
-                      tags = false
-                      keep_changesets = true
+                      commit = false
+                      tags = true
+                      keep_changesets = false
                       tag_format = \"version-only\"
                       base_branch = \"main\"
-                      commit_title_template = \"{{new-version}}\"
-                      changes_in_body = true
 
                     Proceed with initialization? [Y/n]"},
                 canonical.display()
@@ -1350,20 +1417,20 @@ mod interactive_init_tests {
         let cargo_toml =
             fs::read_to_string(dir.path().join("Cargo.toml")).expect("read Cargo.toml");
         assert!(
-            cargo_toml.contains("tags = false"),
-            "expected tags = false, got:\n{cargo_toml}"
+            cargo_toml.contains("commit = false"),
+            "expected commit = false, got:\n{cargo_toml}"
         );
         assert!(
-            cargo_toml.contains("keep-changesets = true"),
-            "expected keep-changesets = true, got:\n{cargo_toml}"
+            !cargo_toml.contains("commit-title"),
+            "commit-title should not appear when commit=false, got:\n{cargo_toml}"
+        );
+        assert!(
+            !cargo_toml.contains("changes-in-body"),
+            "changes-in-body should not appear when commit=false, got:\n{cargo_toml}"
         );
     }
 
-    #[test]
-    fn interactive_init_git_no_commit_skips_title_and_body() {
-        let dir = setup_single_package();
-
-        let mut session = TerminalSession::spawn(&bin_path(), &dir, &["changeset", "init"]);
+    fn git_no_commit_answer_git_prompts(session: &mut TerminalSession) {
         session.wait_for("Configure git settings?");
         session.assert_screen(
             "configure git prompt",
@@ -1428,7 +1495,9 @@ mod interactive_init_tests {
                 Default base branch for git comparisons [main]:"},
         );
         session.confirm();
+    }
 
+    fn git_no_commit_skip_remaining_sections(session: &mut TerminalSession) {
         session.wait_for("Configure changelog settings?");
         session.assert_screen(
             "skipped to changelog after base branch",
@@ -1472,55 +1541,6 @@ mod interactive_init_tests {
                 Configure file filtering? [y/N]"},
         );
         session.send_raw("n");
-        session.wait_for("Proceed with initialization?");
-        let canonical = dir.path().canonicalize().expect("canonicalize temp dir");
-        session.assert_screen(
-            "final confirmation after git no-commit",
-            &format!(
-                indoc! {"
-                    Configure git settings? yes
-                    Create git commits on release? no
-                    Create git tags on release? yes
-                    Keep changeset files after release? no
-                    Select tag format: version-only - Tags like v1.0.0
-                    Default base branch for git comparisons: main
-                    Configure changelog settings? no
-                    Configure version settings? no
-                    Configure file filtering? no
-
-                    === Initialization Summary ===
-
-                    Directory: {}/.changeset (will be created)
-                      - .gitkeep file will be created
-
-                    Configuration to be written to [package.metadata.changeset]:
-                      commit = false
-                      tags = true
-                      keep_changesets = false
-                      tag_format = \"version-only\"
-                      base_branch = \"main\"
-
-                    Proceed with initialization? [Y/n]"},
-                canonical.display()
-            ),
-        );
-        session.send_raw("y");
-        session.wait_for_exit();
-
-        let cargo_toml =
-            fs::read_to_string(dir.path().join("Cargo.toml")).expect("read Cargo.toml");
-        assert!(
-            cargo_toml.contains("commit = false"),
-            "expected commit = false, got:\n{cargo_toml}"
-        );
-        assert!(
-            !cargo_toml.contains("commit-title"),
-            "commit-title should not appear when commit=false, got:\n{cargo_toml}"
-        );
-        assert!(
-            !cargo_toml.contains("changes-in-body"),
-            "changes-in-body should not appear when commit=false, got:\n{cargo_toml}"
-        );
     }
 
     #[test]
@@ -1528,73 +1548,7 @@ mod interactive_init_tests {
         let dir = setup_workspace();
 
         let mut session = TerminalSession::spawn(&bin_path(), &dir, &["changeset", "init"]);
-        session.wait_for("Configure git settings?");
-        session.assert_screen(
-            "git settings prompt",
-            indoc! {"
-            Configure git settings? [Y/n]"},
-        );
-        session.send_raw("n");
-
-        session.wait_for("Configure changelog settings?");
-        session.assert_screen(
-            "changelog settings prompt",
-            indoc! {"
-                Configure git settings? no
-                Configure changelog settings? [Y/n]"},
-        );
-        session.send_raw("y");
-
-        session.wait_for("Select changelog location");
-        session.assert_screen(
-            "changelog location menu",
-            indoc! {"
-                Configure git settings? no
-                Configure changelog settings? yes
-                Select changelog location:
-                > root - Single CHANGELOG.md at project root (default)
-                  per-package - CHANGELOG.md in each package directory"},
-        );
-        session.select_item(0);
-
-        session.wait_for("Select comparison links mode");
-        session.assert_screen(
-            "comparison links menu",
-            indoc! {"
-                Configure git settings? no
-                Configure changelog settings? yes
-                Select changelog location: per-package - CHANGELOG.md in each package directory
-                Select comparison links mode:
-                > auto - Generate links if git remote detected (default)
-                  enabled - Always generate comparison links
-                  disabled - Never generate comparison links"},
-        );
-        session.select_item(0);
-
-        session.wait_for("Comparison links template");
-        session.assert_screen(
-            "comparison links template prompt",
-            indoc! {"
-                Configure git settings? no
-                Configure changelog settings? yes
-                Select changelog location: per-package - CHANGELOG.md in each package directory
-                Select comparison links mode: enabled - Always generate comparison links
-                Comparison links template (empty=auto-detect, placeholders: {repository}, {base}, {target}) []:"},
-        );
-        session.confirm();
-
-        session.wait_for("Dependency bump changelog template");
-        session.assert_screen(
-            "dependency bump template prompt",
-            indoc! {"
-                Configure git settings? no
-                Configure changelog settings? yes
-                Select changelog location: per-package - CHANGELOG.md in each package directory
-                Select comparison links mode: enabled - Always generate comparison links
-                Comparison links template (empty=auto-detect, placeholders: {repository}, {base}, {target}):
-                Dependency bump changelog template (placeholders: {dependency}, {version}) [Updated dependency `{dependency}` to v{version}]:"},
-        );
-        session.confirm();
+        changelog_full_flow_answer_changelog_prompts(&mut session);
 
         session.wait_for("Configure version settings?");
         session.assert_screen(
@@ -1662,11 +1616,136 @@ mod interactive_init_tests {
         );
     }
 
+    fn changelog_full_flow_answer_changelog_prompts(session: &mut TerminalSession) {
+        session.wait_for("Configure git settings?");
+        session.assert_screen(
+            "git settings prompt",
+            indoc! {"
+            Configure git settings? [Y/n]"},
+        );
+        session.send_raw("n");
+
+        session.wait_for("Configure changelog settings?");
+        session.assert_screen(
+            "changelog settings prompt",
+            indoc! {"
+                Configure git settings? no
+                Configure changelog settings? [Y/n]"},
+        );
+        session.send_raw("y");
+
+        session.wait_for("Select changelog location");
+        session.assert_screen(
+            "changelog location menu",
+            indoc! {"
+                Configure git settings? no
+                Configure changelog settings? yes
+                Select changelog location:
+                > root - Single CHANGELOG.md at project root (default)
+                  per-package - CHANGELOG.md in each package directory"},
+        );
+        session.select_item(0);
+
+        session.wait_for("Select comparison links mode");
+        session.assert_screen(
+            "comparison links menu",
+            indoc! {"
+                Configure git settings? no
+                Configure changelog settings? yes
+                Select changelog location: per-package - CHANGELOG.md in each package directory
+                Select comparison links mode:
+                > auto - Generate links if git remote detected (default)
+                  enabled - Always generate comparison links
+                  disabled - Never generate comparison links"},
+        );
+        session.select_item(0);
+
+        session.wait_for("Comparison links template");
+        session.assert_screen(
+            "comparison links template prompt",
+            indoc! {"
+                Configure git settings? no
+                Configure changelog settings? yes
+                Select changelog location: per-package - CHANGELOG.md in each package directory
+                Select comparison links mode: enabled - Always generate comparison links
+                Comparison links template (empty=auto-detect, placeholders: {repository}, {base}, {target}) []:"},
+        );
+        session.confirm();
+
+        session.wait_for("Dependency bump changelog template");
+        session.assert_screen(
+            "dependency bump template prompt",
+            indoc! {"
+                Configure git settings? no
+                Configure changelog settings? yes
+                Select changelog location: per-package - CHANGELOG.md in each package directory
+                Select comparison links mode: enabled - Always generate comparison links
+                Comparison links template (empty=auto-detect, placeholders: {repository}, {base}, {target}):
+                Dependency bump changelog template (placeholders: {dependency}, {version}) [Updated dependency `{dependency}` to v{version}]:"},
+        );
+        session.confirm();
+    }
+
     #[test]
     fn interactive_init_version_settings_full_flow() {
         let dir = setup_single_package();
 
         let mut session = TerminalSession::spawn(&bin_path(), &dir, &["changeset", "init"]);
+        version_full_flow_answer_version_prompts(&mut session);
+
+        session.wait_for("Configure file filtering?");
+        session.assert_screen(
+            "file filtering prompt after version settings",
+            indoc! {"
+                Configure git settings? no
+                Configure changelog settings? no
+                Configure version settings? yes
+                Select zero version (0.x.y) behavior: effective-minor - Major bump on 0.x increments minor (default)
+                Select none bump behavior: promote-to-patch - Treat none bumps as patch releases (default)
+                Changelog message template for promoted none bumps: Internal architectural changes
+                Configure file filtering? [y/N]"},
+        );
+        session.send_raw("n");
+        session.wait_for("Proceed with initialization?");
+        let canonical = dir.path().canonicalize().expect("canonicalize temp dir");
+        session.assert_screen(
+            "final confirmation after version settings",
+            &format!(
+                indoc! {"
+                    Configure git settings? no
+                    Configure changelog settings? no
+                    Configure version settings? yes
+                    Select zero version (0.x.y) behavior: effective-minor - Major bump on 0.x increments minor (default)
+                    Select none bump behavior: promote-to-patch - Treat none bumps as patch releases (default)
+                    Changelog message template for promoted none bumps: Internal architectural changes
+                    Configure file filtering? no
+
+                    === Initialization Summary ===
+
+                    Directory: {}/.changeset (will be created)
+                      - .gitkeep file will be created
+
+                    Configuration to be written to [package.metadata.changeset]:
+                      zero_version_behavior = \"effective-minor\"
+                      none_bump_behavior = \"promote-to-patch\"
+                      none_bump_promote_message_template = \"Internal architectural changes\"
+
+                    Proceed with initialization? [Y/n]"},
+                canonical.display()
+            ),
+        );
+        session.send_raw("y");
+        session.wait_for_exit();
+
+        let cargo_toml =
+            fs::read_to_string(dir.path().join("Cargo.toml")).expect("read Cargo.toml");
+        assert!(
+            cargo_toml.contains("[package.metadata.changeset]"),
+            "expected changeset config, got:\n{cargo_toml}"
+        );
+    }
+
+    fn version_full_flow_answer_version_prompts(session: &mut TerminalSession) {
         session.wait_for("Configure git settings?");
         session.assert_screen(
             "git settings prompt",
@@ -1733,57 +1812,6 @@ mod interactive_init_tests {
                 Changelog message template for promoted none bumps [Internal architectural changes]:"},
         );
         session.confirm();
-
-        session.wait_for("Configure file filtering?");
-        session.assert_screen(
-            "file filtering prompt after version settings",
-            indoc! {"
-                Configure git settings? no
-                Configure changelog settings? no
-                Configure version settings? yes
-                Select zero version (0.x.y) behavior: effective-minor - Major bump on 0.x increments minor (default)
-                Select none bump behavior: promote-to-patch - Treat none bumps as patch releases (default)
-                Changelog message template for promoted none bumps: Internal architectural changes
-                Configure file filtering? [y/N]"},
-        );
-        session.send_raw("n");
-        session.wait_for("Proceed with initialization?");
-        let canonical = dir.path().canonicalize().expect("canonicalize temp dir");
-        session.assert_screen(
-            "final confirmation after version settings",
-            &format!(
-                indoc! {"
-                    Configure git settings? no
-                    Configure changelog settings? no
-                    Configure version settings? yes
-                    Select zero version (0.x.y) behavior: effective-minor - Major bump on 0.x increments minor (default)
-                    Select none bump behavior: promote-to-patch - Treat none bumps as patch releases (default)
-                    Changelog message template for promoted none bumps: Internal architectural changes
-                    Configure file filtering? no
-
-                    === Initialization Summary ===
-
-                    Directory: {}/.changeset (will be created)
-                      - .gitkeep file will be created
-
-                    Configuration to be written to [package.metadata.changeset]:
-                      zero_version_behavior = \"effective-minor\"
-                      none_bump_behavior = \"promote-to-patch\"
-                      none_bump_promote_message_template = \"Internal architectural changes\"
-
-                    Proceed with initialization? [Y/n]"},
-                canonical.display()
-            ),
-        );
-        session.send_raw("y");
-        session.wait_for_exit();
-
-        let cargo_toml =
-            fs::read_to_string(dir.path().join("Cargo.toml")).expect("read Cargo.toml");
-        assert!(
-            cargo_toml.contains("[package.metadata.changeset]"),
-            "expected changeset config, got:\n{cargo_toml}"
-        );
     }
 
     #[test]
@@ -2106,6 +2134,92 @@ mod interactive_init_tests {
 
         let mut session = TerminalSession::spawn(&bin_path(), &dir, &["changeset", "init"]);
 
+        full_flow_answer_git_release_prompts(&mut session);
+
+        full_flow_answer_git_commit_prompts(&mut session);
+
+        full_flow_answer_changelog_location_prompts(&mut session);
+
+        full_flow_answer_changelog_link_prompts(&mut session);
+
+        full_flow_answer_version_prompts(&mut session);
+
+        full_flow_answer_filtering_prompts(&mut session);
+
+        session.wait_for("Proceed with initialization?");
+        let canonical = dir.path().canonicalize().expect("canonicalize temp dir");
+        session.assert_screen(
+            "final confirmation in full flow",
+            &format!(
+                indoc! {"
+                    Configure git settings? yes
+                    Create git commits on release? yes
+                    Create git tags on release? yes
+                    Keep changeset files after release? no
+                    Select tag format: version-only - Tags like v1.0.0
+                    Default base branch for git comparisons: develop
+                    Commit title template (placeholder: {{new-version}}): release: {{new-version}}
+                    Include version details in commit body? no
+                    Configure changelog settings? yes
+                    Select changelog location: per-package - CHANGELOG.md in each package directory
+                    Select comparison links mode: auto - Generate links if git remote detected (default)
+                    Comparison links template (empty=auto-detect, placeholders: {{repository}}, {{base}}, {{target}}):
+                    Dependency bump changelog template (placeholders: {{dependency}}, {{version}}): Updated dependency `{{dependency}}` to v{{version}}
+                    Configure version settings? yes
+                    Select zero version (0.x.y) behavior: auto-promote-on-major - Major bump on 0.x promotes to 1.0.0
+                    Select none bump behavior: disallow - Reject changesets with none bump type
+                    Configure file filtering? yes
+                    Enter file patterns to exclude from change detection (one per line, empty line to finish):
+                    Ignore pattern: *.tmp
+                    Additional pattern:
+
+                    === Initialization Summary ===
+
+                    Directory: {}/.changeset (will be created)
+                      - .gitkeep file will be created
+
+                    Configuration to be written to [workspace.metadata.changeset]:
+                      commit = true
+                      tags = true
+                      keep_changesets = false
+                      tag_format = \"version-only\"
+                      changelog = \"per-package\"
+                      comparison_links = \"auto\"
+                      zero_version_behavior = \"auto-promote-on-major\"
+                      base_branch = \"develop\"
+                      none_bump_behavior = \"disallow\"
+                      commit_title_template = \"release: {{new-version}}\"
+                      changes_in_body = false
+                      ignored_files = [\"*.tmp\"]
+
+                    Proceed with initialization? [Y/n]"},
+                canonical.display()
+            ),
+        );
+        session.send_raw("y");
+        session.wait_for_exit();
+
+        let cargo_toml =
+            fs::read_to_string(dir.path().join("Cargo.toml")).expect("read Cargo.toml");
+        assert!(
+            cargo_toml.contains("base-branch = \"develop\""),
+            "expected base-branch = develop, got:\n{cargo_toml}"
+        );
+        assert!(
+            cargo_toml.contains("release: {new-version}"),
+            "expected custom commit title, got:\n{cargo_toml}"
+        );
+        assert!(
+            cargo_toml.contains("changes-in-body = false"),
+            "expected changes-in-body = false, got:\n{cargo_toml}"
+        );
+        assert!(
+            cargo_toml.contains("*.tmp"),
+            "expected *.tmp pattern, got:\n{cargo_toml}"
+        );
+    }
+
+    fn full_flow_answer_git_release_prompts(session: &mut TerminalSession) {
         session.wait_for("Configure git settings?");
         session.assert_screen(
             "configure git prompt",
@@ -2143,7 +2257,9 @@ mod interactive_init_tests {
                 Keep changeset files after release? [y/N]"},
         );
         session.send_raw("n");
+    }
 
+    fn full_flow_answer_git_commit_prompts(session: &mut TerminalSession) {
         session.wait_for("Select tag format");
         session.assert_screen(
             "tag format menu (workspace default = crate-prefixed)",
@@ -2199,7 +2315,9 @@ mod interactive_init_tests {
                 Include version details in commit body? [Y/n]"},
         );
         session.send_raw("n");
+    }
 
+    fn full_flow_answer_changelog_location_prompts(session: &mut TerminalSession) {
         session.wait_for("Configure changelog settings?");
         session.assert_screen(
             "changelog section",
@@ -2234,7 +2352,9 @@ mod interactive_init_tests {
                   per-package - CHANGELOG.md in each package directory"},
         );
         session.select_item(0);
+    }
 
+    fn full_flow_answer_changelog_link_prompts(session: &mut TerminalSession) {
         session.wait_for("Select comparison links mode");
         session.assert_screen(
             "comparison links menu",
@@ -2294,7 +2414,9 @@ mod interactive_init_tests {
                 Dependency bump changelog template (placeholders: {dependency}, {version}) [Updated dependency `{dependency}` to v{version}]:"},
         );
         session.confirm();
+    }
 
+    fn full_flow_answer_version_prompts(session: &mut TerminalSession) {
         session.wait_for("Configure version settings?");
         session.assert_screen(
             "version settings prompt in full flow",
@@ -2365,7 +2487,9 @@ mod interactive_init_tests {
                   disallow - Reject changesets with none bump type"},
         );
         session.select_item(1);
+    }
 
+    fn full_flow_answer_filtering_prompts(session: &mut TerminalSession) {
         session.wait_for("Configure file filtering?");
         session.assert_screen(
             "file filtering prompt in full flow",
@@ -2441,78 +2565,6 @@ mod interactive_init_tests {
                 Additional pattern:"},
         );
         session.type_line("");
-
-        session.wait_for("Proceed with initialization?");
-        let canonical = dir.path().canonicalize().expect("canonicalize temp dir");
-        session.assert_screen(
-            "final confirmation in full flow",
-            &format!(
-                indoc! {"
-                    Configure git settings? yes
-                    Create git commits on release? yes
-                    Create git tags on release? yes
-                    Keep changeset files after release? no
-                    Select tag format: version-only - Tags like v1.0.0
-                    Default base branch for git comparisons: develop
-                    Commit title template (placeholder: {{new-version}}): release: {{new-version}}
-                    Include version details in commit body? no
-                    Configure changelog settings? yes
-                    Select changelog location: per-package - CHANGELOG.md in each package directory
-                    Select comparison links mode: auto - Generate links if git remote detected (default)
-                    Comparison links template (empty=auto-detect, placeholders: {{repository}}, {{base}}, {{target}}):
-                    Dependency bump changelog template (placeholders: {{dependency}}, {{version}}): Updated dependency `{{dependency}}` to v{{version}}
-                    Configure version settings? yes
-                    Select zero version (0.x.y) behavior: auto-promote-on-major - Major bump on 0.x promotes to 1.0.0
-                    Select none bump behavior: disallow - Reject changesets with none bump type
-                    Configure file filtering? yes
-                    Enter file patterns to exclude from change detection (one per line, empty line to finish):
-                    Ignore pattern: *.tmp
-                    Additional pattern:
-
-                    === Initialization Summary ===
-
-                    Directory: {}/.changeset (will be created)
-                      - .gitkeep file will be created
-
-                    Configuration to be written to [workspace.metadata.changeset]:
-                      commit = true
-                      tags = true
-                      keep_changesets = false
-                      tag_format = \"version-only\"
-                      changelog = \"per-package\"
-                      comparison_links = \"auto\"
-                      zero_version_behavior = \"auto-promote-on-major\"
-                      base_branch = \"develop\"
-                      none_bump_behavior = \"disallow\"
-                      commit_title_template = \"release: {{new-version}}\"
-                      changes_in_body = false
-                      ignored_files = [\"*.tmp\"]
-
-                    Proceed with initialization? [Y/n]"},
-                canonical.display()
-            ),
-        );
-        session.send_raw("y");
-        session.wait_for_exit();
-
-        let cargo_toml =
-            fs::read_to_string(dir.path().join("Cargo.toml")).expect("read Cargo.toml");
-        assert!(
-            cargo_toml.contains("base-branch = \"develop\""),
-            "expected base-branch = develop, got:\n{cargo_toml}"
-        );
-        assert!(
-            cargo_toml.contains("release: {new-version}"),
-            "expected custom commit title, got:\n{cargo_toml}"
-        );
-        assert!(
-            cargo_toml.contains("changes-in-body = false"),
-            "expected changes-in-body = false, got:\n{cargo_toml}"
-        );
-        assert!(
-            cargo_toml.contains("*.tmp"),
-            "expected *.tmp pattern, got:\n{cargo_toml}"
-        );
     }
 }
 

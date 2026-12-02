@@ -464,25 +464,31 @@ mod tests {
 
     #[test]
     fn none_bump_behavior_serde_round_trip_promote_to_patch() {
-        let serialized = serde_json::to_string(&NoneBumpBehavior::PromoteToPatch).unwrap();
+        let serialized = serde_json::to_string(&NoneBumpBehavior::PromoteToPatch)
+            .expect("serialization should succeed");
         assert_eq!(serialized, r#""promote-to-patch""#);
-        let deserialized: NoneBumpBehavior = serde_json::from_str(&serialized).unwrap();
+        let deserialized: NoneBumpBehavior =
+            serde_json::from_str(&serialized).expect("deserialization should succeed");
         assert_eq!(deserialized, NoneBumpBehavior::PromoteToPatch);
     }
 
     #[test]
     fn none_bump_behavior_serde_round_trip_allow() {
-        let serialized = serde_json::to_string(&NoneBumpBehavior::Allow).unwrap();
+        let serialized =
+            serde_json::to_string(&NoneBumpBehavior::Allow).expect("serialization should succeed");
         assert_eq!(serialized, r#""allow""#);
-        let deserialized: NoneBumpBehavior = serde_json::from_str(&serialized).unwrap();
+        let deserialized: NoneBumpBehavior =
+            serde_json::from_str(&serialized).expect("deserialization should succeed");
         assert_eq!(deserialized, NoneBumpBehavior::Allow);
     }
 
     #[test]
     fn none_bump_behavior_serde_round_trip_disallow() {
-        let serialized = serde_json::to_string(&NoneBumpBehavior::Disallow).unwrap();
+        let serialized = serde_json::to_string(&NoneBumpBehavior::Disallow)
+            .expect("serialization should succeed");
         assert_eq!(serialized, r#""disallow""#);
-        let deserialized: NoneBumpBehavior = serde_json::from_str(&serialized).unwrap();
+        let deserialized: NoneBumpBehavior =
+            serde_json::from_str(&serialized).expect("deserialization should succeed");
         assert_eq!(deserialized, NoneBumpBehavior::Disallow);
     }
 
@@ -520,23 +526,33 @@ mod tests {
     #[test]
     fn from_str_parses_known_tags() {
         assert_eq!(
-            "alpha".parse::<PrereleaseSpec>().unwrap(),
+            "alpha"
+                .parse::<PrereleaseSpec>()
+                .expect("valid literal should parse"),
             PrereleaseSpec::Alpha
         );
         assert_eq!(
-            "ALPHA".parse::<PrereleaseSpec>().unwrap(),
+            "ALPHA"
+                .parse::<PrereleaseSpec>()
+                .expect("valid literal should parse"),
             PrereleaseSpec::Alpha
         );
         assert_eq!(
-            "beta".parse::<PrereleaseSpec>().unwrap(),
+            "beta"
+                .parse::<PrereleaseSpec>()
+                .expect("valid literal should parse"),
             PrereleaseSpec::Beta
         );
-        assert_eq!("rc".parse::<PrereleaseSpec>().unwrap(), PrereleaseSpec::Rc);
+        assert_eq!(
+            "rc".parse::<PrereleaseSpec>()
+                .expect("valid literal should parse"),
+            PrereleaseSpec::Rc
+        );
     }
 
     #[test]
     fn from_str_custom_for_unknown() {
-        let spec: PrereleaseSpec = "nightly".parse().unwrap();
+        let spec: PrereleaseSpec = "nightly".parse().expect("valid literal should parse");
         assert_eq!(spec, PrereleaseSpec::Custom("nightly".to_string()));
     }
 
@@ -551,7 +567,7 @@ mod tests {
         let result = "".parse::<PrereleaseSpec>();
         assert!(result.is_err());
         assert_eq!(
-            result.unwrap_err(),
+            result.expect_err("invalid literal should be rejected"),
             crate::error::PrereleaseSpecParseError::Empty
         );
     }
@@ -561,14 +577,14 @@ mod tests {
         let result = "alpha.1".parse::<PrereleaseSpec>();
         assert!(result.is_err());
         assert_eq!(
-            result.unwrap_err(),
+            result.expect_err("invalid literal should be rejected"),
             crate::error::PrereleaseSpecParseError::InvalidCharacter("alpha.1".to_string(), '.')
         );
 
         let result = "pre release".parse::<PrereleaseSpec>();
         assert!(result.is_err());
         assert_eq!(
-            result.unwrap_err(),
+            result.expect_err("invalid literal should be rejected"),
             crate::error::PrereleaseSpecParseError::InvalidCharacter(
                 "pre release".to_string(),
                 ' '
@@ -578,7 +594,7 @@ mod tests {
         let result = "alpha_beta".parse::<PrereleaseSpec>();
         assert!(result.is_err());
         assert_eq!(
-            result.unwrap_err(),
+            result.expect_err("invalid literal should be rejected"),
             crate::error::PrereleaseSpecParseError::InvalidCharacter("alpha_beta".to_string(), '_')
         );
     }
@@ -604,38 +620,54 @@ mod tests {
     #[test]
     fn manifest_format_from_str_case_insensitive() {
         assert_eq!(
-            "toml".parse::<ManifestFormat>().unwrap(),
+            "toml"
+                .parse::<ManifestFormat>()
+                .expect("valid literal should parse"),
             ManifestFormat::Toml
         );
         assert_eq!(
-            "TOML".parse::<ManifestFormat>().unwrap(),
+            "TOML"
+                .parse::<ManifestFormat>()
+                .expect("valid literal should parse"),
             ManifestFormat::Toml
         );
         assert_eq!(
-            "Toml".parse::<ManifestFormat>().unwrap(),
+            "Toml"
+                .parse::<ManifestFormat>()
+                .expect("valid literal should parse"),
             ManifestFormat::Toml
         );
         assert_eq!(
-            "yaml".parse::<ManifestFormat>().unwrap(),
+            "yaml"
+                .parse::<ManifestFormat>()
+                .expect("valid literal should parse"),
             ManifestFormat::Yaml
         );
         assert_eq!(
-            "YAML".parse::<ManifestFormat>().unwrap(),
+            "YAML"
+                .parse::<ManifestFormat>()
+                .expect("valid literal should parse"),
             ManifestFormat::Yaml
         );
         assert_eq!(
-            "json".parse::<ManifestFormat>().unwrap(),
+            "json"
+                .parse::<ManifestFormat>()
+                .expect("valid literal should parse"),
             ManifestFormat::Json
         );
         assert_eq!(
-            "JSON".parse::<ManifestFormat>().unwrap(),
+            "JSON"
+                .parse::<ManifestFormat>()
+                .expect("valid literal should parse"),
             ManifestFormat::Json
         );
     }
 
     #[test]
     fn manifest_format_from_str_rejects_unknown() {
-        let err = "xml".parse::<ManifestFormat>().unwrap_err();
+        let err = "xml"
+            .parse::<ManifestFormat>()
+            .expect_err("invalid literal should be rejected");
         assert_eq!(
             err,
             crate::error::ManifestFormatParseError("xml".to_string())
@@ -649,9 +681,10 @@ mod tests {
             (ManifestFormat::Yaml, r#""yaml""#),
             (ManifestFormat::Json, r#""json""#),
         ] {
-            let serialized = serde_json::to_string(&variant).unwrap();
+            let serialized = serde_json::to_string(&variant).expect("serialization should succeed");
             assert_eq!(serialized, expected);
-            let deserialized: ManifestFormat = serde_json::from_str(&serialized).unwrap();
+            let deserialized: ManifestFormat =
+                serde_json::from_str(&serialized).expect("deserialization should succeed");
             assert_eq!(deserialized, variant);
         }
     }
@@ -663,10 +696,11 @@ mod tests {
             format: ManifestFormat::Yaml,
             version_field_path: "version".to_string(),
         };
-        let serialized = serde_json::to_string(&manifest).unwrap();
+        let serialized = serde_json::to_string(&manifest).expect("serialization should succeed");
         assert!(serialized.contains(r#""file-path""#));
         assert!(serialized.contains(r#""version-field-path""#));
-        let deserialized: AdditionalPackageManifest = serde_json::from_str(&serialized).unwrap();
+        let deserialized: AdditionalPackageManifest =
+            serde_json::from_str(&serialized).expect("deserialization should succeed");
         assert_eq!(deserialized, manifest);
     }
 
@@ -683,8 +717,9 @@ mod tests {
             },
             dependencies: vec![],
         };
-        let serialized = serde_json::to_string(&decl).unwrap();
-        let deserialized: AdditionalPackageDeclaration = serde_json::from_str(&serialized).unwrap();
+        let serialized = serde_json::to_string(&decl).expect("serialization should succeed");
+        let deserialized: AdditionalPackageDeclaration =
+            serde_json::from_str(&serialized).expect("deserialization should succeed");
         assert_eq!(deserialized, decl);
     }
 
@@ -878,7 +913,7 @@ version-field-path = "version"
 "#;
         let deserialized: AdditionalPackageDeclaration =
             toml::from_str(toml_str).expect("deserialize from TOML");
-        assert!(deserialized.dependencies().is_empty());
+        assert_eq!(deserialized.dependencies(), &[]);
         assert_eq!(deserialized.name(), "my-helm-chart");
     }
 }

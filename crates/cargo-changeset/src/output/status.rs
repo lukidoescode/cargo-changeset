@@ -1,3 +1,5 @@
+use std::fmt::{self, Display, Formatter, Write};
+
 use changeset_operations::operations::StatusOutput;
 
 pub(crate) trait StatusFormatter {
@@ -6,49 +8,57 @@ pub(crate) trait StatusFormatter {
 
 pub(crate) struct PlainTextStatusFormatter;
 
-impl PlainTextStatusFormatter {
-    fn format_changesets(output: &mut String, status: &StatusOutput) {
-        output.push_str(&format!(
-            "Pending changesets: {}\n",
-            status.changeset_files().len()
-        ));
-        for file in status.changeset_files() {
+impl StatusFormatter for PlainTextStatusFormatter {
+    fn format_status(&self, status: &StatusOutput) -> String {
+        PlainTextStatus(status).to_string()
+    }
+}
+
+struct PlainTextStatus<'a>(&'a StatusOutput);
+
+impl PlainTextStatus<'_> {
+    fn write_changesets(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        writeln!(f, "Pending changesets: {}", self.0.changeset_files().len())?;
+        for file in self.0.changeset_files() {
             if let Some(name) = file.file_name() {
-                output.push_str(&format!("  {}\n", name.to_string_lossy()));
+                writeln!(f, "  {}", name.to_string_lossy())?;
             }
         }
+        Ok(())
     }
 
-    fn format_projected_releases(output: &mut String, status: &StatusOutput) {
-        if status.projected_releases().is_empty() {
-            return;
+    fn write_projected_releases(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        if self.0.projected_releases().is_empty() {
+            return Ok(());
         }
 
-        output.push('\n');
-        output.push_str("Projected releases:\n");
+        f.write_char('\n')?;
+        f.write_str("Projected releases:\n")?;
 
-        for release in status.projected_releases() {
-            let bump_detail = Self::format_bump_detail(status, release.name());
+        for release in self.0.projected_releases() {
+            let bump_detail = self.bump_detail(release.name());
             let auto_label = if release.auto_bumped() {
                 " (dependency update)"
             } else {
                 ""
             };
 
-            output.push_str(&format!(
-                "  {}: {} -> {} ({}){}{}\n",
+            writeln!(
+                f,
+                "  {}: {} -> {} ({}){}{}",
                 release.name(),
                 release.current_version(),
                 release.new_version(),
                 release.bump_type(),
                 bump_detail,
                 auto_label,
-            ));
+            )?;
         }
+        Ok(())
     }
 
-    fn format_bump_detail(status: &StatusOutput, package_name: &str) -> String {
-        let Some(bumps) = status.bumps_by_package().get(package_name) else {
+    fn bump_detail(&self, package_name: &str) -> String {
+        let Some(bumps) = self.0.bumps_by_package().get(package_name) else {
             return String::new();
         };
 
@@ -62,132 +72,138 @@ impl PlainTextStatusFormatter {
         format!(" (from: {})", bump_strs.join(", "))
     }
 
-    fn format_none_bump_packages(output: &mut String, status: &StatusOutput) {
-        if status.none_bump_packages().is_empty() {
-            return;
+    fn write_none_bump_packages(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        if self.0.none_bump_packages().is_empty() {
+            return Ok(());
         }
 
-        output.push('\n');
-        output.push_str("Packages with no version bump:\n");
-        for name in status.none_bump_packages() {
-            output.push_str(&format!("  {name} (none)\n"));
+        f.write_char('\n')?;
+        f.write_str("Packages with no version bump:\n")?;
+        for name in self.0.none_bump_packages() {
+            writeln!(f, "  {name} (none)")?;
         }
+        Ok(())
     }
 
-    fn format_unchanged_packages(output: &mut String, status: &StatusOutput) {
-        if status.unchanged_packages().is_empty() {
-            return;
+    fn write_unchanged_packages(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        if self.0.unchanged_packages().is_empty() {
+            return Ok(());
         }
 
-        output.push('\n');
-        output.push_str("Packages without changesets:\n");
-        for pkg in status.unchanged_packages() {
-            output.push_str(&format!("  {} ({})\n", pkg.name(), pkg.version()));
+        f.write_char('\n')?;
+        f.write_str("Packages without changesets:\n")?;
+        for pkg in self.0.unchanged_packages() {
+            writeln!(f, "  {} ({})", pkg.name(), pkg.version())?;
         }
+        Ok(())
     }
 
-    fn format_unknown_packages(output: &mut String, status: &StatusOutput) {
-        if status.unknown_packages().is_empty() {
-            return;
+    fn write_unknown_packages(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        if self.0.unknown_packages().is_empty() {
+            return Ok(());
         }
 
-        output.push('\n');
-        output.push_str("Warning: Unknown packages in changesets:\n");
-        for pkg in status.unknown_packages() {
-            output.push_str(&format!("  {pkg}\n"));
+        f.write_char('\n')?;
+        f.write_str("Warning: Unknown packages in changesets:\n")?;
+        for pkg in self.0.unknown_packages() {
+            writeln!(f, "  {pkg}")?;
         }
+        Ok(())
     }
 
-    fn format_summary(output: &mut String, status: &StatusOutput) {
-        output.push('\n');
-        output.push_str(&format!(
-            "Summary: {} changeset(s), {} package(s) to release\n",
-            status.changesets().len(),
-            status.projected_releases().len()
-        ));
+    fn write_summary(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_char('\n')?;
+        writeln!(
+            f,
+            "Summary: {} changeset(s), {} package(s) to release",
+            self.0.changesets().len(),
+            self.0.projected_releases().len()
+        )
     }
 
-    fn format_inherited_versions_warning(output: &mut String, status: &StatusOutput) {
-        if status.packages_with_inherited_versions().is_empty() {
-            return;
+    fn write_inherited_versions_warning(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        if self.0.packages_with_inherited_versions().is_empty() {
+            return Ok(());
         }
 
-        output.push('\n');
-        output.push_str("Warning: Packages with inherited versions:\n");
-        for pkg in status.packages_with_inherited_versions() {
-            output.push_str(&format!("  {pkg}\n"));
+        f.write_char('\n')?;
+        f.write_str("Warning: Packages with inherited versions:\n")?;
+        for pkg in self.0.packages_with_inherited_versions() {
+            writeln!(f, "  {pkg}")?;
         }
-        output.push_str("  Release will require --convert flag\n");
+        f.write_str("  Release will require --convert flag\n")
     }
 
-    fn format_uncovered_dependents(output: &mut String, status: &StatusOutput) {
-        if status.uncovered_dependents().is_empty() {
-            return;
+    fn write_uncovered_dependents(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        if self.0.uncovered_dependents().is_empty() {
+            return Ok(());
         }
 
-        output.push('\n');
-        output.push_str("Transitive dependents needing changesets:\n");
-        for (name, deps) in status.uncovered_dependents() {
-            output.push_str(&format!("  {name} (depends on: {})\n", deps.join(", ")));
+        f.write_char('\n')?;
+        f.write_str("Transitive dependents needing changesets:\n")?;
+        for (name, deps) in self.0.uncovered_dependents() {
+            writeln!(f, "  {name} (depends on: {})", deps.join(", "))?;
         }
+        Ok(())
     }
 
-    fn format_consumed_prerelease_changesets(output: &mut String, status: &StatusOutput) {
+    fn write_consumed_prerelease_changesets(&self, f: &mut Formatter<'_>) -> fmt::Result {
         const MAX_DISPLAYED: usize = 10;
 
-        if status.consumed_prerelease_changesets().is_empty() {
-            return;
+        if self.0.consumed_prerelease_changesets().is_empty() {
+            return Ok(());
         }
 
-        output.push('\n');
-        output.push_str("Consumed pre-release changesets:\n");
+        f.write_char('\n')?;
+        f.write_str("Consumed pre-release changesets:\n")?;
 
-        let total = status.consumed_prerelease_changesets().len();
+        let total = self.0.consumed_prerelease_changesets().len();
         let display_count = total.min(MAX_DISPLAYED);
 
-        for (path, version) in status
+        for (path, version) in self
+            .0
             .consumed_prerelease_changesets()
             .iter()
             .take(display_count)
         {
             if let Some(name) = path.file_name() {
-                output.push_str(&format!(
-                    "  - {} (consumed for {})\n",
+                writeln!(
+                    f,
+                    "  - {} (consumed for {})",
                     name.to_string_lossy(),
                     version
-                ));
+                )?;
             }
         }
 
         if total > MAX_DISPLAYED {
-            output.push_str(&format!("  ... and {} more\n", total - MAX_DISPLAYED));
+            writeln!(f, "  ... and {} more", total - MAX_DISPLAYED)?;
         }
+        Ok(())
     }
 }
 
-impl StatusFormatter for PlainTextStatusFormatter {
-    fn format_status(&self, status: &StatusOutput) -> String {
-        let mut output = String::new();
+impl Display for PlainTextStatus<'_> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        let status = self.0;
 
         if status.changesets().is_empty() && status.consumed_prerelease_changesets().is_empty() {
-            output.push_str("No pending changesets.\n");
+            f.write_str("No pending changesets.\n")?;
         } else if status.changesets().is_empty() {
-            output.push_str("No pending changesets.\n");
-            Self::format_consumed_prerelease_changesets(&mut output, status);
+            f.write_str("No pending changesets.\n")?;
+            self.write_consumed_prerelease_changesets(f)?;
         } else {
-            Self::format_changesets(&mut output, status);
-            Self::format_consumed_prerelease_changesets(&mut output, status);
-            Self::format_projected_releases(&mut output, status);
-            Self::format_none_bump_packages(&mut output, status);
-            Self::format_uncovered_dependents(&mut output, status);
-            Self::format_unchanged_packages(&mut output, status);
-            Self::format_unknown_packages(&mut output, status);
-            Self::format_summary(&mut output, status);
+            self.write_changesets(f)?;
+            self.write_consumed_prerelease_changesets(f)?;
+            self.write_projected_releases(f)?;
+            self.write_none_bump_packages(f)?;
+            self.write_uncovered_dependents(f)?;
+            self.write_unchanged_packages(f)?;
+            self.write_unknown_packages(f)?;
+            self.write_summary(f)?;
         }
 
-        Self::format_inherited_versions_warning(&mut output, status);
-
-        output
+        self.write_inherited_versions_warning(f)
     }
 }
 
@@ -515,12 +531,12 @@ mod tests {
     }
 
     #[test]
-    fn format_bump_detail_missing_package_returns_empty() {
+    fn bump_detail_missing_package_returns_empty() {
         let status = StatusOutputBuilder::default()
             .build()
             .expect("all fields have defaults");
 
-        let result = PlainTextStatusFormatter::format_bump_detail(&status, "nonexistent");
+        let result = PlainTextStatus(&status).bump_detail("nonexistent");
 
         assert_eq!(result, "");
     }

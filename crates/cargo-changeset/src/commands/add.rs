@@ -14,7 +14,7 @@ use crate::error::{CliError, Result};
 use crate::interaction::{NonInteractiveProvider, TerminalInteractionProvider};
 use crate::output::CliWriter;
 
-pub(super) fn run(args: AddArgs, start_path: &Path, writer: &dyn CliWriter) -> Result<()> {
+pub(super) fn run(args: &AddArgs, start_path: &Path, writer: &dyn CliWriter) -> Result<()> {
     validate_package_bump_args(&args.package_bumps)?;
 
     let project_provider = FileSystemProjectProvider::new();
@@ -34,7 +34,7 @@ pub(super) fn run(args: AddArgs, start_path: &Path, writer: &dyn CliWriter) -> R
 
     let changeset_writer = FileSystemChangesetIO::new(project.root());
 
-    let input = build_input(&args)?;
+    let input = build_input(args)?;
 
     let result = if is_interactive() {
         let interaction_provider =
@@ -298,7 +298,7 @@ mod tests {
         let writer = BufferCliWriter::new();
         print_add_result(&AddResult::Cancelled, &writer);
 
-        assert!(writer.stdout_entries().is_empty());
+        assert_eq!(writer.stdout_entries(), []);
     }
 
     #[test]
@@ -306,6 +306,6 @@ mod tests {
         let writer = BufferCliWriter::new();
         print_add_result(&AddResult::NoPackages, &writer);
 
-        assert!(writer.stdout_entries().is_empty());
+        assert_eq!(writer.stdout_entries(), []);
     }
 }

@@ -18,7 +18,7 @@ use crate::error::Result;
 use crate::interaction::{TerminalInitInteractionProvider, confirm_proceed};
 use crate::output::{CliWriter, MessageLevel};
 
-pub(super) fn run(args: InitArgs, start_path: &Path, writer: &dyn CliWriter) -> Result<()> {
+pub(super) fn run(args: &InitArgs, start_path: &Path, writer: &dyn CliWriter) -> Result<()> {
     let project_provider = FileSystemProjectProvider::new();
     let manifest_writer = FileSystemManifestWriter::new();
     let interaction_provider = TerminalInitInteractionProvider::new();
@@ -33,7 +33,7 @@ pub(super) fn run(args: InitArgs, start_path: &Path, writer: &dyn CliWriter) -> 
     } else {
         None
     };
-    let input = match build_init_input(&args, provider, context) {
+    let input = match build_init_input(args, provider, context) {
         Ok(input) => input,
         Err(crate::error::CliError::Operation(changeset_operations::OperationError::Cancelled)) => {
             writer.line("Cancelled.");
@@ -137,16 +137,16 @@ fn print_summary(plan: &InitPlan, writer: &dyn CliWriter) {
         writer.list_item(".gitkeep file will be created");
     }
 
-    if !plan.config().is_empty() {
+    if plan.config().is_empty() {
+        writer.blank();
+        writer.line("No configuration will be written (using defaults).");
+    } else {
         writer.blank();
         writer.line(&format!(
             "Configuration to be written to {}:",
             plan.metadata_section()
         ));
         print_config_summary(plan.config(), writer);
-    } else {
-        writer.blank();
-        writer.line("No configuration will be written (using defaults).");
     }
 
     writer.blank();
@@ -235,13 +235,16 @@ fn build_init_input(
             commit: args.commit.unwrap_or(true),
             tags: args.tags.unwrap_or(true),
             keep_changesets: args.keep_changesets.unwrap_or(false),
-            tag_format: args.tag_format.map(Into::into).unwrap_or_else(|| {
-                if context.is_single_package {
-                    changeset_manifest::TagFormat::VersionOnly
-                } else {
-                    changeset_manifest::TagFormat::CratePrefixed
-                }
-            }),
+            tag_format: args.tag_format.map_or_else(
+                || {
+                    if context.is_single_package {
+                        changeset_manifest::TagFormat::VersionOnly
+                    } else {
+                        changeset_manifest::TagFormat::CratePrefixed
+                    }
+                },
+                Into::into,
+            ),
             base_branch: args
                 .base_branch
                 .clone()

@@ -21,6 +21,7 @@ use changeset_operations::traits::{
     AdditionalPackageField, AdditionalPackageInteractionProvider, MenuSelection,
 };
 use changeset_operations::{LoadedProject, OperationError};
+use changeset_project::PackageChangesetConfig;
 
 use crate::environment::is_interactive;
 use crate::error::{CliError, Result};
@@ -174,27 +175,6 @@ struct PackageDependenciesSelectionMenuItem {
 struct TerminalAdditionalPackageInteractionProvider {
     default_manifest_path: Mutex<Option<PathBuf>>,
     last_manifest_path: Mutex<Option<PathBuf>>,
-}
-
-impl TerminalAdditionalPackageInteractionProvider {
-    fn select_package(
-        &self,
-        prompt: &str,
-        items: &[PackageDependenciesSelectionMenuItem],
-    ) -> changeset_operations::Result<MenuSelection<String>> {
-        let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
-
-        let selection = Select::new()
-            .with_prompt(prompt)
-            .items(&labels)
-            .interact_opt()
-            .map_err(super::dialoguer_to_operation_error)?;
-
-        Ok(match selection {
-            Some(index) => MenuSelection::Selected(items[index].name.clone()),
-            None => MenuSelection::Cancelled,
-        })
-    }
 }
 
 impl AdditionalPackageInteractionProvider for TerminalAdditionalPackageInteractionProvider {
@@ -559,7 +539,7 @@ fn run_dependency_add(
 
         let interaction = TerminalAdditionalPackageInteractionProvider::default();
 
-        let package = match interaction.select_package("Select the owner package", &items)? {
+        let package = match select_package("Select the owner package", &items)? {
             MenuSelection::Selected(name) => name,
             MenuSelection::Cancelled => return Ok(()),
         };
@@ -570,7 +550,7 @@ fn run_dependency_add(
             .find(|p| p.name() == &package)
             && let Ok(mut guard) = interaction.default_manifest_path.lock()
         {
-            *guard = Some(additional_pkg.manifest().file_path().to_path_buf());
+            *guard = Some(additional_pkg.manifest().file_path().clone());
         }
 
         let dep_items: Vec<PackageDependenciesSelectionMenuItem> = items
@@ -583,11 +563,10 @@ fn run_dependency_add(
             return Ok(());
         }
 
-        let dependency =
-            match interaction.select_package("Select the dependency to track", &dep_items)? {
-                MenuSelection::Selected(name) => name,
-                MenuSelection::Cancelled => return Ok(()),
-            };
+        let dependency = match select_package("Select the dependency to track", &dep_items)? {
+            MenuSelection::Selected(name) => name,
+            MenuSelection::Cancelled => return Ok(()),
+        };
 
         let manifest_file = interaction.prompt_manifest_file_path()?;
         let format = interaction.prompt_manifest_format()?;
@@ -627,9 +606,7 @@ fn run_dependency_remove(
             root_config.additional_packages(),
         );
 
-        let interaction = TerminalAdditionalPackageInteractionProvider::default();
-
-        let package = match interaction.select_package("Select package", &items)? {
+        let package = match select_package("Select package", &items)? {
             MenuSelection::Selected(name) => name,
             MenuSelection::Cancelled => return Ok(()),
         };
@@ -637,7 +614,7 @@ fn run_dependency_remove(
         let crate_deps = loaded
             .package_configs()
             .get(&package)
-            .map(|c| c.additional_package_dependencies())
+            .map(PackageChangesetConfig::additional_package_dependencies)
             .unwrap_or_default();
         let dep_items = build_registered_dependency_items(
             &package,
@@ -652,11 +629,10 @@ fn run_dependency_remove(
             return Ok(());
         }
 
-        let dependency =
-            match interaction.select_package("Select dependency to remove", &dep_items)? {
-                MenuSelection::Selected(name) => name,
-                MenuSelection::Cancelled => return Ok(()),
-            };
+        let dependency = match select_package("Select dependency to remove", &dep_items)? {
+            MenuSelection::Selected(name) => name,
+            MenuSelection::Cancelled => return Ok(()),
+        };
 
         execute_dependency_remove(&loaded, package, dependency)?
     } else {
@@ -682,9 +658,7 @@ fn run_dependency_list(
             loaded.root_config().additional_packages(),
         );
 
-        let interaction = TerminalAdditionalPackageInteractionProvider::default();
-
-        let package = match interaction.select_package("Select package", &items)? {
+        let package = match select_package("Select package", &items)? {
             MenuSelection::Selected(name) => name,
             MenuSelection::Cancelled => return Ok(()),
         };
@@ -857,6 +831,24 @@ fn build_registered_dependency_items(
             label: dep.dependency_name().clone(),
         })
         .collect()
+}
+
+fn select_package(
+    prompt: &str,
+    items: &[PackageDependenciesSelectionMenuItem],
+) -> changeset_operations::Result<MenuSelection<String>> {
+    let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
+
+    let selection = Select::new()
+        .with_prompt(prompt)
+        .items(&labels)
+        .interact_opt()
+        .map_err(super::dialoguer_to_operation_error)?;
+
+    Ok(match selection {
+        Some(index) => MenuSelection::Selected(items[index].name.clone()),
+        None => MenuSelection::Cancelled,
+    })
 }
 
 fn load_project(start_path: &Path) -> Result<LoadedProject> {

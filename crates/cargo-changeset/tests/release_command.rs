@@ -365,17 +365,18 @@ fn release_dep_chain_cascading_auto_patch() {
         "expected pkg-b upstreamVersion updated to 1.0.1, got:\n{pkg_b_manifest}"
     );
 
-    let pkg_c_manifest = fs::read_to_string(workspace.path().join("packages/pkg-c/manifest.json"))
-        .expect("failed to read pkg-c manifest.json");
+    let transitive_dependent_manifest =
+        fs::read_to_string(workspace.path().join("packages/pkg-c/manifest.json"))
+            .expect("failed to read pkg-c manifest.json");
     assert!(
-        pkg_c_manifest.contains("\"version\": \"3.0.1\"")
-            || pkg_c_manifest.contains("\"version\":\"3.0.1\""),
-        "expected pkg-c auto-bumped to 3.0.1, got:\n{pkg_c_manifest}"
+        transitive_dependent_manifest.contains("\"version\": \"3.0.1\"")
+            || transitive_dependent_manifest.contains("\"version\":\"3.0.1\""),
+        "expected pkg-c auto-bumped to 3.0.1, got:\n{transitive_dependent_manifest}"
     );
     assert!(
-        pkg_c_manifest.contains("\"upstreamVersion\": \"2.0.1\"")
-            || pkg_c_manifest.contains("\"upstreamVersion\":\"2.0.1\""),
-        "expected pkg-c upstreamVersion updated to 2.0.1, got:\n{pkg_c_manifest}"
+        transitive_dependent_manifest.contains("\"upstreamVersion\": \"2.0.1\"")
+            || transitive_dependent_manifest.contains("\"upstreamVersion\":\"2.0.1\""),
+        "expected pkg-c upstreamVersion updated to 2.0.1, got:\n{transitive_dependent_manifest}"
     );
 }
 
@@ -483,7 +484,7 @@ fn release_preserves_structure_in_json_version_tracking_manifest() {
     );
 
     assert_eq!(
-        parsed.get("extraField").and_then(|v| v.as_i64()),
+        parsed.get("extraField").and_then(serde_json::Value::as_i64),
         Some(42),
         "expected extraField preserved, got:\n{app_json_content}"
     );
@@ -795,10 +796,10 @@ crate-a = { path = "crates/crate-a", version = "1.0.0" }
         )
         .crate_toml_extra(
             "crate-b",
-            r#"
+            r"
 [dependencies]
 crate-a = { workspace = true }
-"#,
+",
         )
         .build();
 
@@ -870,12 +871,13 @@ fn release_convert_rewrites_all_inherited_crates_and_keeps_workspace_resolvable(
         "expected crate-a to have explicit version 1.0.1, got:\n{crate_a_toml}"
     );
 
-    let crate_b_toml = fs::read_to_string(workspace.path().join("crates/crate-b/Cargo.toml"))
-        .expect("failed to read crate-b Cargo.toml");
+    let unreleased_crate_toml =
+        fs::read_to_string(workspace.path().join("crates/crate-b/Cargo.toml"))
+            .expect("failed to read crate-b Cargo.toml");
     assert!(
-        crate_b_toml.contains(r#"version = "1.0.0""#)
-            && !crate_b_toml.contains("version.workspace"),
-        "expected unreleased crate-b to have explicit version 1.0.0, got:\n{crate_b_toml}"
+        unreleased_crate_toml.contains(r#"version = "1.0.0""#)
+            && !unreleased_crate_toml.contains("version.workspace"),
+        "expected unreleased crate-b to have explicit version 1.0.0, got:\n{unreleased_crate_toml}"
     );
 
     let root_toml = fs::read_to_string(workspace.path().join("Cargo.toml"))

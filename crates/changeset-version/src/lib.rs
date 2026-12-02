@@ -17,6 +17,7 @@ pub fn max_bump_type(bumps: &[BumpType]) -> Option<BumpType> {
     bumps.iter().max().copied()
 }
 
+#[must_use]
 pub fn bump_version(version: &Version, bump_type: BumpType) -> Version {
     let mut new_version = version.clone();
 
@@ -217,44 +218,62 @@ mod tests {
 
     #[test]
     fn bump_patch() {
-        let version = Version::parse("1.2.3").unwrap();
+        let version = Version::parse("1.2.3").expect("valid version literal");
         let bumped = bump_version(&version, BumpType::Patch);
-        assert_eq!(bumped, Version::parse("1.2.4").unwrap());
+        assert_eq!(
+            bumped,
+            Version::parse("1.2.4").expect("valid version literal")
+        );
     }
 
     #[test]
     fn bump_minor() {
-        let version = Version::parse("1.2.3").unwrap();
+        let version = Version::parse("1.2.3").expect("valid version literal");
         let bumped = bump_version(&version, BumpType::Minor);
-        assert_eq!(bumped, Version::parse("1.3.0").unwrap());
+        assert_eq!(
+            bumped,
+            Version::parse("1.3.0").expect("valid version literal")
+        );
     }
 
     #[test]
     fn bump_major() {
-        let version = Version::parse("1.2.3").unwrap();
+        let version = Version::parse("1.2.3").expect("valid version literal");
         let bumped = bump_version(&version, BumpType::Major);
-        assert_eq!(bumped, Version::parse("2.0.0").unwrap());
+        assert_eq!(
+            bumped,
+            Version::parse("2.0.0").expect("valid version literal")
+        );
     }
 
     #[test]
     fn bump_version_strips_prerelease() {
-        let version = Version::parse("1.2.3-alpha.1").unwrap();
+        let version = Version::parse("1.2.3-alpha.1").expect("valid version literal");
         let bumped = bump_version(&version, BumpType::Patch);
-        assert_eq!(bumped, Version::parse("1.2.4").unwrap());
+        assert_eq!(
+            bumped,
+            Version::parse("1.2.4").expect("valid version literal")
+        );
     }
 
     #[test]
     fn bump_none_returns_version_unchanged() {
-        let version = Version::parse("1.2.3").unwrap();
+        let version = Version::parse("1.2.3").expect("valid version literal");
         let bumped = bump_version(&version, BumpType::None);
-        assert_eq!(bumped, Version::parse("1.2.3").unwrap());
+        assert_eq!(
+            bumped,
+            Version::parse("1.2.3").expect("valid version literal")
+        );
     }
 
     #[test]
     fn bump_none_preserves_prerelease() {
-        let version = Version::parse("1.2.3-alpha.1").unwrap();
+        let version = Version::parse("1.2.3-alpha.1").expect("valid version literal");
         let bumped = bump_version(&version, BumpType::None);
-        assert_eq!(bumped, Version::parse("1.2.3-alpha.1").unwrap());
+        assert_eq!(
+            bumped,
+            Version::parse("1.2.3-alpha.1").expect("valid version literal")
+        );
     }
 
     mod max_bump_type_tests {
@@ -345,32 +364,36 @@ mod tests {
 
         #[test]
         fn parses_standard_format() {
-            let pre = Prerelease::new("alpha.1").unwrap();
-            let (tag, num) = parse_prerelease(&pre).unwrap();
+            let pre = Prerelease::new("alpha.1").expect("valid prerelease literal");
+            let (tag, num) =
+                parse_prerelease(&pre).expect("prerelease should split into tag and number");
             assert_eq!(tag, "alpha");
             assert_eq!(num, 1);
         }
 
         #[test]
         fn parses_higher_numbers() {
-            let pre = Prerelease::new("rc.42").unwrap();
-            let (tag, num) = parse_prerelease(&pre).unwrap();
+            let pre = Prerelease::new("rc.42").expect("valid prerelease literal");
+            let (tag, num) =
+                parse_prerelease(&pre).expect("prerelease should split into tag and number");
             assert_eq!(tag, "rc");
             assert_eq!(num, 42);
         }
 
         #[test]
         fn handles_tag_without_number() {
-            let pre = Prerelease::new("beta").unwrap();
-            let (tag, num) = parse_prerelease(&pre).unwrap();
+            let pre = Prerelease::new("beta").expect("valid prerelease literal");
+            let (tag, num) =
+                parse_prerelease(&pre).expect("prerelease should split into tag and number");
             assert_eq!(tag, "beta");
             assert_eq!(num, 1);
         }
 
         #[test]
         fn handles_complex_tag_with_dots() {
-            let pre = Prerelease::new("pre.release.3").unwrap();
-            let (tag, num) = parse_prerelease(&pre).unwrap();
+            let pre = Prerelease::new("pre.release.3").expect("valid prerelease literal");
+            let (tag, num) =
+                parse_prerelease(&pre).expect("prerelease should split into tag and number");
             assert_eq!(tag, "pre.release");
             assert_eq!(num, 3);
         }
@@ -381,124 +404,171 @@ mod tests {
 
         #[test]
         fn stable_to_alpha_with_patch() {
-            let version = Version::parse("1.0.0").unwrap();
+            let version = Version::parse("1.0.0").expect("valid version literal");
             let result = calculate_new_version(
                 &version,
                 Some(BumpType::Patch),
                 Some(&PrereleaseSpec::Alpha),
             )
-            .unwrap();
-            assert_eq!(result, Version::parse("1.0.1-alpha.1").unwrap());
+            .expect("version calculation should succeed");
+            assert_eq!(
+                result,
+                Version::parse("1.0.1-alpha.1").expect("valid version literal")
+            );
         }
 
         #[test]
         fn stable_to_alpha_with_minor() {
-            let version = Version::parse("1.0.0").unwrap();
+            let version = Version::parse("1.0.0").expect("valid version literal");
             let result = calculate_new_version(
                 &version,
                 Some(BumpType::Minor),
                 Some(&PrereleaseSpec::Alpha),
             )
-            .unwrap();
-            assert_eq!(result, Version::parse("1.1.0-alpha.1").unwrap());
+            .expect("version calculation should succeed");
+            assert_eq!(
+                result,
+                Version::parse("1.1.0-alpha.1").expect("valid version literal")
+            );
         }
 
         #[test]
         fn stable_to_alpha_with_major() {
-            let version = Version::parse("1.0.0").unwrap();
+            let version = Version::parse("1.0.0").expect("valid version literal");
             let result = calculate_new_version(
                 &version,
                 Some(BumpType::Major),
                 Some(&PrereleaseSpec::Alpha),
             )
-            .unwrap();
-            assert_eq!(result, Version::parse("2.0.0-alpha.1").unwrap());
+            .expect("version calculation should succeed");
+            assert_eq!(
+                result,
+                Version::parse("2.0.0-alpha.1").expect("valid version literal")
+            );
         }
 
         #[test]
         fn alpha_increment_same_tag() {
-            let version = Version::parse("1.0.1-alpha.1").unwrap();
-            let result =
-                calculate_new_version(&version, None, Some(&PrereleaseSpec::Alpha)).unwrap();
-            assert_eq!(result, Version::parse("1.0.1-alpha.2").unwrap());
+            let version = Version::parse("1.0.1-alpha.1").expect("valid version literal");
+            let result = calculate_new_version(&version, None, Some(&PrereleaseSpec::Alpha))
+                .expect("version calculation should succeed");
+            assert_eq!(
+                result,
+                Version::parse("1.0.1-alpha.2").expect("valid version literal")
+            );
         }
 
         #[test]
         fn alpha_to_beta_transition() {
-            let version = Version::parse("1.0.1-alpha.3").unwrap();
-            let result =
-                calculate_new_version(&version, None, Some(&PrereleaseSpec::Beta)).unwrap();
-            assert_eq!(result, Version::parse("1.0.1-beta.1").unwrap());
+            let version = Version::parse("1.0.1-alpha.3").expect("valid version literal");
+            let result = calculate_new_version(&version, None, Some(&PrereleaseSpec::Beta))
+                .expect("version calculation should succeed");
+            assert_eq!(
+                result,
+                Version::parse("1.0.1-beta.1").expect("valid version literal")
+            );
         }
 
         #[test]
         fn beta_to_rc_transition() {
-            let version = Version::parse("1.0.1-beta.2").unwrap();
-            let result = calculate_new_version(&version, None, Some(&PrereleaseSpec::Rc)).unwrap();
-            assert_eq!(result, Version::parse("1.0.1-rc.1").unwrap());
+            let version = Version::parse("1.0.1-beta.2").expect("valid version literal");
+            let result = calculate_new_version(&version, None, Some(&PrereleaseSpec::Rc))
+                .expect("version calculation should succeed");
+            assert_eq!(
+                result,
+                Version::parse("1.0.1-rc.1").expect("valid version literal")
+            );
         }
 
         #[test]
         fn rc_graduate_to_stable() {
-            let version = Version::parse("1.0.1-rc.1").unwrap();
-            let result = calculate_new_version(&version, None, None).unwrap();
-            assert_eq!(result, Version::parse("1.0.1").unwrap());
+            let version = Version::parse("1.0.1-rc.1").expect("valid version literal");
+            let result = calculate_new_version(&version, None, None)
+                .expect("version calculation should succeed");
+            assert_eq!(
+                result,
+                Version::parse("1.0.1").expect("valid version literal")
+            );
         }
 
         #[test]
         fn alpha_graduate_to_stable() {
-            let version = Version::parse("1.0.1-alpha.5").unwrap();
-            let result = calculate_new_version(&version, None, None).unwrap();
-            assert_eq!(result, Version::parse("1.0.1").unwrap());
+            let version = Version::parse("1.0.1-alpha.5").expect("valid version literal");
+            let result = calculate_new_version(&version, None, None)
+                .expect("version calculation should succeed");
+            assert_eq!(
+                result,
+                Version::parse("1.0.1").expect("valid version literal")
+            );
         }
 
         #[test]
         fn custom_prerelease_tag() {
-            let version = Version::parse("1.0.0").unwrap();
+            let version = Version::parse("1.0.0").expect("valid version literal");
             let spec = PrereleaseSpec::Custom("dev".to_string());
-            let result =
-                calculate_new_version(&version, Some(BumpType::Patch), Some(&spec)).unwrap();
-            assert_eq!(result, Version::parse("1.0.1-dev.1").unwrap());
+            let result = calculate_new_version(&version, Some(BumpType::Patch), Some(&spec))
+                .expect("version calculation should succeed");
+            assert_eq!(
+                result,
+                Version::parse("1.0.1-dev.1").expect("valid version literal")
+            );
         }
 
         #[test]
         fn stable_bump_without_prerelease() {
-            let version = Version::parse("1.0.0").unwrap();
-            let result = calculate_new_version(&version, Some(BumpType::Minor), None).unwrap();
-            assert_eq!(result, Version::parse("1.1.0").unwrap());
+            let version = Version::parse("1.0.0").expect("valid version literal");
+            let result = calculate_new_version(&version, Some(BumpType::Minor), None)
+                .expect("version calculation should succeed");
+            assert_eq!(
+                result,
+                Version::parse("1.1.0").expect("valid version literal")
+            );
         }
 
         #[test]
         fn stable_no_change_without_bump_or_prerelease() {
-            let version = Version::parse("1.0.0").unwrap();
-            let result = calculate_new_version(&version, None, None).unwrap();
-            assert_eq!(result, Version::parse("1.0.0").unwrap());
+            let version = Version::parse("1.0.0").expect("valid version literal");
+            let result = calculate_new_version(&version, None, None)
+                .expect("version calculation should succeed");
+            assert_eq!(
+                result,
+                Version::parse("1.0.0").expect("valid version literal")
+            );
         }
 
         #[test]
         fn prerelease_defaults_to_patch_when_no_bump_specified() {
-            let version = Version::parse("1.0.0").unwrap();
-            let result =
-                calculate_new_version(&version, None, Some(&PrereleaseSpec::Alpha)).unwrap();
-            assert_eq!(result, Version::parse("1.0.1-alpha.1").unwrap());
+            let version = Version::parse("1.0.0").expect("valid version literal");
+            let result = calculate_new_version(&version, None, Some(&PrereleaseSpec::Alpha))
+                .expect("version calculation should succeed");
+            assert_eq!(
+                result,
+                Version::parse("1.0.1-alpha.1").expect("valid version literal")
+            );
         }
 
         #[test]
         fn none_bump_with_prerelease_defaults_to_patch() {
-            let version = Version::parse("1.0.0").unwrap();
+            let version = Version::parse("1.0.0").expect("valid version literal");
             let result =
                 calculate_new_version(&version, Some(BumpType::None), Some(&PrereleaseSpec::Alpha))
-                    .unwrap();
-            assert_eq!(result, Version::parse("1.0.1-alpha.1").unwrap());
+                    .expect("version calculation should succeed");
+            assert_eq!(
+                result,
+                Version::parse("1.0.1-alpha.1").expect("valid version literal")
+            );
         }
 
         #[test]
         fn none_bump_with_prerelease_on_zero_version_defaults_to_patch() {
-            let version = Version::parse("0.5.0").unwrap();
+            let version = Version::parse("0.5.0").expect("valid version literal");
             let result =
                 calculate_new_version(&version, Some(BumpType::None), Some(&PrereleaseSpec::Beta))
-                    .unwrap();
-            assert_eq!(result, Version::parse("0.5.1-beta.1").unwrap());
+                    .expect("version calculation should succeed");
+            assert_eq!(
+                result,
+                Version::parse("0.5.1-beta.1").expect("valid version literal")
+            );
         }
     }
 
@@ -507,19 +577,19 @@ mod tests {
 
         #[test]
         fn stable_version_is_not_prerelease() {
-            let version = Version::parse("1.0.0").unwrap();
+            let version = Version::parse("1.0.0").expect("valid version literal");
             assert!(!is_prerelease(&version));
         }
 
         #[test]
         fn alpha_version_is_prerelease() {
-            let version = Version::parse("1.0.0-alpha.1").unwrap();
+            let version = Version::parse("1.0.0-alpha.1").expect("valid version literal");
             assert!(is_prerelease(&version));
         }
 
         #[test]
         fn rc_version_is_prerelease() {
-            let version = Version::parse("1.0.0-rc.1").unwrap();
+            let version = Version::parse("1.0.0-rc.1").expect("valid version literal");
             assert!(is_prerelease(&version));
         }
     }
@@ -529,25 +599,25 @@ mod tests {
 
         #[test]
         fn stable_version_returns_none() {
-            let version = Version::parse("1.0.0").unwrap();
+            let version = Version::parse("1.0.0").expect("valid version literal");
             assert!(extract_prerelease_tag(&version).is_none());
         }
 
         #[test]
         fn extracts_alpha_tag() {
-            let version = Version::parse("1.0.0-alpha.1").unwrap();
+            let version = Version::parse("1.0.0-alpha.1").expect("valid version literal");
             assert_eq!(extract_prerelease_tag(&version), Some("alpha".to_string()));
         }
 
         #[test]
         fn extracts_rc_tag() {
-            let version = Version::parse("1.0.0-rc.3").unwrap();
+            let version = Version::parse("1.0.0-rc.3").expect("valid version literal");
             assert_eq!(extract_prerelease_tag(&version), Some("rc".to_string()));
         }
 
         #[test]
         fn extracts_custom_tag() {
-            let version = Version::parse("1.0.0-nightly.5").unwrap();
+            let version = Version::parse("1.0.0-nightly.5").expect("valid version literal");
             assert_eq!(
                 extract_prerelease_tag(&version),
                 Some("nightly".to_string())
@@ -560,31 +630,31 @@ mod tests {
 
         #[test]
         fn zero_major_is_zero_version() {
-            let version = Version::parse("0.1.0").unwrap();
+            let version = Version::parse("0.1.0").expect("valid version literal");
             assert!(is_zero_version(&version));
         }
 
         #[test]
         fn zero_minor_patch_is_zero_version() {
-            let version = Version::parse("0.0.1").unwrap();
+            let version = Version::parse("0.0.1").expect("valid version literal");
             assert!(is_zero_version(&version));
         }
 
         #[test]
         fn one_major_is_not_zero_version() {
-            let version = Version::parse("1.0.0").unwrap();
+            let version = Version::parse("1.0.0").expect("valid version literal");
             assert!(!is_zero_version(&version));
         }
 
         #[test]
         fn two_major_is_not_zero_version() {
-            let version = Version::parse("2.3.4").unwrap();
+            let version = Version::parse("2.3.4").expect("valid version literal");
             assert!(!is_zero_version(&version));
         }
 
         #[test]
         fn zero_prerelease_is_zero_version() {
-            let version = Version::parse("0.1.0-alpha.1").unwrap();
+            let version = Version::parse("0.1.0-alpha.1").expect("valid version literal");
             assert!(is_zero_version(&version));
         }
     }
@@ -597,7 +667,7 @@ mod tests {
 
             #[test]
             fn major_becomes_minor() {
-                let version = Version::parse("0.1.2").unwrap();
+                let version = Version::parse("0.1.2").expect("valid version literal");
                 let result = calculate_new_version_with_zero_behavior(
                     &version,
                     Some(BumpType::Major),
@@ -605,13 +675,16 @@ mod tests {
                     ZeroVersionBehavior::EffectiveMinor,
                     false,
                 )
-                .unwrap();
-                assert_eq!(result, Version::parse("0.2.0").unwrap());
+                .expect("version calculation should succeed");
+                assert_eq!(
+                    result,
+                    Version::parse("0.2.0").expect("valid version literal")
+                );
             }
 
             #[test]
             fn minor_becomes_patch() {
-                let version = Version::parse("0.1.2").unwrap();
+                let version = Version::parse("0.1.2").expect("valid version literal");
                 let result = calculate_new_version_with_zero_behavior(
                     &version,
                     Some(BumpType::Minor),
@@ -619,13 +692,16 @@ mod tests {
                     ZeroVersionBehavior::EffectiveMinor,
                     false,
                 )
-                .unwrap();
-                assert_eq!(result, Version::parse("0.1.3").unwrap());
+                .expect("version calculation should succeed");
+                assert_eq!(
+                    result,
+                    Version::parse("0.1.3").expect("valid version literal")
+                );
             }
 
             #[test]
             fn patch_stays_patch() {
-                let version = Version::parse("0.1.2").unwrap();
+                let version = Version::parse("0.1.2").expect("valid version literal");
                 let result = calculate_new_version_with_zero_behavior(
                     &version,
                     Some(BumpType::Patch),
@@ -633,13 +709,16 @@ mod tests {
                     ZeroVersionBehavior::EffectiveMinor,
                     false,
                 )
-                .unwrap();
-                assert_eq!(result, Version::parse("0.1.3").unwrap());
+                .expect("version calculation should succeed");
+                assert_eq!(
+                    result,
+                    Version::parse("0.1.3").expect("valid version literal")
+                );
             }
 
             #[test]
             fn major_with_prerelease() {
-                let version = Version::parse("0.1.2").unwrap();
+                let version = Version::parse("0.1.2").expect("valid version literal");
                 let result = calculate_new_version_with_zero_behavior(
                     &version,
                     Some(BumpType::Major),
@@ -647,13 +726,16 @@ mod tests {
                     ZeroVersionBehavior::EffectiveMinor,
                     false,
                 )
-                .unwrap();
-                assert_eq!(result, Version::parse("0.2.0-alpha.1").unwrap());
+                .expect("version calculation should succeed");
+                assert_eq!(
+                    result,
+                    Version::parse("0.2.0-alpha.1").expect("valid version literal")
+                );
             }
 
             #[test]
             fn double_zero_version() {
-                let version = Version::parse("0.0.5").unwrap();
+                let version = Version::parse("0.0.5").expect("valid version literal");
                 let result = calculate_new_version_with_zero_behavior(
                     &version,
                     Some(BumpType::Major),
@@ -661,13 +743,16 @@ mod tests {
                     ZeroVersionBehavior::EffectiveMinor,
                     false,
                 )
-                .unwrap();
-                assert_eq!(result, Version::parse("0.1.0").unwrap());
+                .expect("version calculation should succeed");
+                assert_eq!(
+                    result,
+                    Version::parse("0.1.0").expect("valid version literal")
+                );
             }
 
             #[test]
             fn none_stays_none() {
-                let version = Version::parse("0.1.2").unwrap();
+                let version = Version::parse("0.1.2").expect("valid version literal");
                 let result = calculate_new_version_with_zero_behavior(
                     &version,
                     Some(BumpType::None),
@@ -675,8 +760,11 @@ mod tests {
                     ZeroVersionBehavior::EffectiveMinor,
                     false,
                 )
-                .unwrap();
-                assert_eq!(result, Version::parse("0.1.2").unwrap());
+                .expect("version calculation should succeed");
+                assert_eq!(
+                    result,
+                    Version::parse("0.1.2").expect("valid version literal")
+                );
             }
         }
 
@@ -685,7 +773,7 @@ mod tests {
 
             #[test]
             fn major_becomes_1_0_0() {
-                let version = Version::parse("0.1.2").unwrap();
+                let version = Version::parse("0.1.2").expect("valid version literal");
                 let result = calculate_new_version_with_zero_behavior(
                     &version,
                     Some(BumpType::Major),
@@ -693,13 +781,16 @@ mod tests {
                     ZeroVersionBehavior::AutoPromoteOnMajor,
                     false,
                 )
-                .unwrap();
-                assert_eq!(result, Version::parse("1.0.0").unwrap());
+                .expect("version calculation should succeed");
+                assert_eq!(
+                    result,
+                    Version::parse("1.0.0").expect("valid version literal")
+                );
             }
 
             #[test]
             fn minor_stays_minor() {
-                let version = Version::parse("0.1.2").unwrap();
+                let version = Version::parse("0.1.2").expect("valid version literal");
                 let result = calculate_new_version_with_zero_behavior(
                     &version,
                     Some(BumpType::Minor),
@@ -707,13 +798,16 @@ mod tests {
                     ZeroVersionBehavior::AutoPromoteOnMajor,
                     false,
                 )
-                .unwrap();
-                assert_eq!(result, Version::parse("0.2.0").unwrap());
+                .expect("version calculation should succeed");
+                assert_eq!(
+                    result,
+                    Version::parse("0.2.0").expect("valid version literal")
+                );
             }
 
             #[test]
             fn patch_stays_patch() {
-                let version = Version::parse("0.1.2").unwrap();
+                let version = Version::parse("0.1.2").expect("valid version literal");
                 let result = calculate_new_version_with_zero_behavior(
                     &version,
                     Some(BumpType::Patch),
@@ -721,13 +815,16 @@ mod tests {
                     ZeroVersionBehavior::AutoPromoteOnMajor,
                     false,
                 )
-                .unwrap();
-                assert_eq!(result, Version::parse("0.1.3").unwrap());
+                .expect("version calculation should succeed");
+                assert_eq!(
+                    result,
+                    Version::parse("0.1.3").expect("valid version literal")
+                );
             }
 
             #[test]
             fn major_with_prerelease() {
-                let version = Version::parse("0.1.2").unwrap();
+                let version = Version::parse("0.1.2").expect("valid version literal");
                 let result = calculate_new_version_with_zero_behavior(
                     &version,
                     Some(BumpType::Major),
@@ -735,8 +832,11 @@ mod tests {
                     ZeroVersionBehavior::AutoPromoteOnMajor,
                     false,
                 )
-                .unwrap();
-                assert_eq!(result, Version::parse("1.0.0-alpha.1").unwrap());
+                .expect("version calculation should succeed");
+                assert_eq!(
+                    result,
+                    Version::parse("1.0.0-alpha.1").expect("valid version literal")
+                );
             }
         }
 
@@ -745,7 +845,7 @@ mod tests {
 
             #[test]
             fn none_leaves_version_unchanged() {
-                let version = Version::parse("0.1.2").unwrap();
+                let version = Version::parse("0.1.2").expect("valid version literal");
                 let result = calculate_new_version_with_zero_behavior(
                     &version,
                     Some(BumpType::None),
@@ -753,8 +853,11 @@ mod tests {
                     ZeroVersionBehavior::AutoPromoteOnMajor,
                     false,
                 )
-                .unwrap();
-                assert_eq!(result, Version::parse("0.1.2").unwrap());
+                .expect("version calculation should succeed");
+                assert_eq!(
+                    result,
+                    Version::parse("0.1.2").expect("valid version literal")
+                );
             }
         }
 
@@ -763,7 +866,7 @@ mod tests {
 
             #[test]
             fn effective_minor_major_bump() {
-                let version = Version::parse("1.2.3").unwrap();
+                let version = Version::parse("1.2.3").expect("valid version literal");
                 let result = calculate_new_version_with_zero_behavior(
                     &version,
                     Some(BumpType::Major),
@@ -771,13 +874,16 @@ mod tests {
                     ZeroVersionBehavior::EffectiveMinor,
                     false,
                 )
-                .unwrap();
-                assert_eq!(result, Version::parse("2.0.0").unwrap());
+                .expect("version calculation should succeed");
+                assert_eq!(
+                    result,
+                    Version::parse("2.0.0").expect("valid version literal")
+                );
             }
 
             #[test]
             fn auto_promote_major_bump() {
-                let version = Version::parse("1.2.3").unwrap();
+                let version = Version::parse("1.2.3").expect("valid version literal");
                 let result = calculate_new_version_with_zero_behavior(
                     &version,
                     Some(BumpType::Major),
@@ -785,8 +891,11 @@ mod tests {
                     ZeroVersionBehavior::AutoPromoteOnMajor,
                     false,
                 )
-                .unwrap();
-                assert_eq!(result, Version::parse("2.0.0").unwrap());
+                .expect("version calculation should succeed");
+                assert_eq!(
+                    result,
+                    Version::parse("2.0.0").expect("valid version literal")
+                );
             }
         }
 
@@ -795,7 +904,7 @@ mod tests {
 
             #[test]
             fn promotes_zero_to_1_0_0() {
-                let version = Version::parse("0.5.3").unwrap();
+                let version = Version::parse("0.5.3").expect("valid version literal");
                 let result = calculate_new_version_with_zero_behavior(
                     &version,
                     None,
@@ -803,13 +912,16 @@ mod tests {
                     ZeroVersionBehavior::EffectiveMinor,
                     true,
                 )
-                .unwrap();
-                assert_eq!(result, Version::parse("1.0.0").unwrap());
+                .expect("version calculation should succeed");
+                assert_eq!(
+                    result,
+                    Version::parse("1.0.0").expect("valid version literal")
+                );
             }
 
             #[test]
             fn with_prerelease() {
-                let version = Version::parse("0.5.3").unwrap();
+                let version = Version::parse("0.5.3").expect("valid version literal");
                 let result = calculate_new_version_with_zero_behavior(
                     &version,
                     None,
@@ -817,13 +929,16 @@ mod tests {
                     ZeroVersionBehavior::EffectiveMinor,
                     true,
                 )
-                .unwrap();
-                assert_eq!(result, Version::parse("1.0.0-alpha.1").unwrap());
+                .expect("version calculation should succeed");
+                assert_eq!(
+                    result,
+                    Version::parse("1.0.0-alpha.1").expect("valid version literal")
+                );
             }
 
             #[test]
             fn errors_on_prerelease_version() {
-                let version = Version::parse("0.5.3-alpha.1").unwrap();
+                let version = Version::parse("0.5.3-alpha.1").expect("valid version literal");
                 let result = calculate_new_version_with_zero_behavior(
                     &version,
                     None,
@@ -839,7 +954,7 @@ mod tests {
 
             #[test]
             fn errors_on_stable_version() {
-                let version = Version::parse("1.2.3").unwrap();
+                let version = Version::parse("1.2.3").expect("valid version literal");
                 let result = calculate_new_version_with_zero_behavior(
                     &version,
                     None,
@@ -855,7 +970,7 @@ mod tests {
 
             #[test]
             fn bump_type_ignored_when_graduating() {
-                let version = Version::parse("0.5.3").unwrap();
+                let version = Version::parse("0.5.3").expect("valid version literal");
                 let result = calculate_new_version_with_zero_behavior(
                     &version,
                     Some(BumpType::Patch),
@@ -863,13 +978,16 @@ mod tests {
                     ZeroVersionBehavior::EffectiveMinor,
                     true,
                 )
-                .unwrap();
-                assert_eq!(result, Version::parse("1.0.0").unwrap());
+                .expect("version calculation should succeed");
+                assert_eq!(
+                    result,
+                    Version::parse("1.0.0").expect("valid version literal")
+                );
             }
 
             #[test]
             fn behavior_ignored_when_graduating() {
-                let version = Version::parse("0.5.3").unwrap();
+                let version = Version::parse("0.5.3").expect("valid version literal");
                 let result = calculate_new_version_with_zero_behavior(
                     &version,
                     None,
@@ -877,8 +995,11 @@ mod tests {
                     ZeroVersionBehavior::AutoPromoteOnMajor,
                     true,
                 )
-                .unwrap();
-                assert_eq!(result, Version::parse("1.0.0").unwrap());
+                .expect("version calculation should succeed");
+                assert_eq!(
+                    result,
+                    Version::parse("1.0.0").expect("valid version literal")
+                );
             }
         }
     }

@@ -29,47 +29,7 @@ fn format_error(error: &CliError) -> String {
 
 fn format_operation_error(out: &mut String, error: &OperationError) {
     match error {
-        OperationError::InteractionRequired => match crate::environment::non_interactive_reason() {
-            Some(NonInteractiveReason::CiDetected { env_var }) => {
-                writeln!(
-                    out,
-                    "error: interactive input required but running in CI environment \
-                         (detected via ${env_var})"
-                )
-                .expect("string write");
-                writeln!(out).expect("string write");
-                writeln!(out, "To use this command non-interactively, provide:")
-                    .expect("string write");
-                writeln!(
-                    out,
-                    "  --package <PACKAGE>    Specify package(s) to include"
-                )
-                .expect("string write");
-                writeln!(
-                    out,
-                    "  --bump <TYPE>          Bump type: major, minor, patch, or none"
-                )
-                .expect("string write");
-                writeln!(out, "  -m <MESSAGE>           Change description").expect("string write");
-                writeln!(out).expect("string write");
-                writeln!(out, "Example:").expect("string write");
-                writeln!(
-                    out,
-                    "  cargo changeset add --package my-crate --bump minor -m \"Added feature\""
-                )
-                .expect("string write");
-            }
-            Some(NonInteractiveReason::ExplicitDisable) => {
-                writeln!(
-                    out,
-                    "error: interactive mode disabled via CARGO_CHANGESET_NO_TTY"
-                )
-                .expect("string write");
-            }
-            Some(NonInteractiveReason::NoTerminal) | None => {
-                writeln!(out, "error: interactive mode requires a terminal").expect("string write");
-            }
-        },
+        OperationError::InteractionRequired => format_interaction_required(out),
         OperationError::MissingBumpType { package_name } => {
             writeln!(
                 out,
@@ -128,6 +88,49 @@ fn format_operation_error(out: &mut String, error: &OperationError) {
                 writeln!(out, "caused by: {cause}").expect("string write");
                 source = std::error::Error::source(cause);
             }
+        }
+    }
+}
+
+fn format_interaction_required(out: &mut String) {
+    match crate::environment::non_interactive_reason() {
+        Some(NonInteractiveReason::CiDetected { env_var }) => {
+            writeln!(
+                out,
+                "error: interactive input required but running in CI environment \
+                     (detected via ${env_var})"
+            )
+            .expect("string write");
+            writeln!(out).expect("string write");
+            writeln!(out, "To use this command non-interactively, provide:").expect("string write");
+            writeln!(
+                out,
+                "  --package <PACKAGE>    Specify package(s) to include"
+            )
+            .expect("string write");
+            writeln!(
+                out,
+                "  --bump <TYPE>          Bump type: major, minor, patch, or none"
+            )
+            .expect("string write");
+            writeln!(out, "  -m <MESSAGE>           Change description").expect("string write");
+            writeln!(out).expect("string write");
+            writeln!(out, "Example:").expect("string write");
+            writeln!(
+                out,
+                "  cargo changeset add --package my-crate --bump minor -m \"Added feature\""
+            )
+            .expect("string write");
+        }
+        Some(NonInteractiveReason::ExplicitDisable) => {
+            writeln!(
+                out,
+                "error: interactive mode disabled via CARGO_CHANGESET_NO_TTY"
+            )
+            .expect("string write");
+        }
+        Some(NonInteractiveReason::NoTerminal) | None => {
+            writeln!(out, "error: interactive mode requires a terminal").expect("string write");
         }
     }
 }

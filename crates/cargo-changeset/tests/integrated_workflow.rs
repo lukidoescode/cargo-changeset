@@ -5,6 +5,7 @@ use changeset_test_helpers::changesets::write_changeset;
 use changeset_test_helpers::git::{create_branch, git_add_and_commit, init_git_repo};
 use changeset_test_helpers::workspaces::{add_helm_chart_config, create_workspace_with_helm_chart};
 use predicates::str::contains;
+use tempfile::TempDir;
 
 mod additional_packages {
     use super::*;
@@ -52,6 +53,65 @@ mod additional_packages {
             "expected Chart.yaml appVersion 1.0.0, got:\n{chart_yaml}"
         );
 
+        track_chart_app_version_of_crate_a(&workspace);
+
+        cover_crate_a_change_with_changeset(&workspace);
+
+        // Step 18: Status shows projected versions
+        let status_output = assert_cmd::cargo::cargo_bin_cmd!("cargo-changeset")
+            .arg("status")
+            .current_dir(workspace.path())
+            .assert()
+            .success();
+
+        let status_stdout = String::from_utf8_lossy(&status_output.get_output().stdout);
+        assert!(
+            status_stdout.contains("crate-a: 1.0.0 -> 1.0.1"),
+            "expected crate-a projected release in status output, got:\n{status_stdout}"
+        );
+        assert!(
+            status_stdout.contains("my-helm-chart"),
+            "expected my-helm-chart in status output, got:\n{status_stdout}"
+        );
+
+        // Step 19: Release
+        assert_cmd::cargo::cargo_bin_cmd!("cargo-changeset")
+            .arg("release")
+            .current_dir(workspace.path())
+            .assert()
+            .success();
+
+        // Step 20: Assert crate-a bumped to 1.0.1
+        let crate_a_toml = fs::read_to_string(workspace.path().join("crates/crate-a/Cargo.toml"))
+            .expect("failed to read crate-a Cargo.toml after release");
+        assert!(
+            crate_a_toml.contains("version = \"1.0.1\""),
+            "expected crate-a version 1.0.1 after release, got:\n{crate_a_toml}"
+        );
+
+        // Step 21: Assert Chart.yaml auto-patched and appVersion tracked
+        let chart_yaml = fs::read_to_string(workspace.path().join("charts/my-chart/Chart.yaml"))
+            .expect("failed to read Chart.yaml after release");
+        assert!(
+            chart_yaml.contains(r"version: 2.0.1"),
+            "expected Chart.yaml auto-patched to 2.0.1, got:\n{chart_yaml}"
+        );
+        assert!(
+            chart_yaml.contains(r"appVersion: 1.0.1"),
+            "expected appVersion tracked to 1.0.1, got:\n{chart_yaml}"
+        );
+
+        // Step 22: Assert changeset file consumed
+        assert!(
+            !workspace
+                .path()
+                .join(".changeset/changesets/bump-crate-a.md")
+                .exists(),
+            "changeset file should be consumed after release"
+        );
+    }
+
+    fn track_chart_app_version_of_crate_a(workspace: &TempDir) {
         // Step 5: Add version-tracking dependency from my-helm-chart to crate-a
         assert_cmd::cargo::cargo_bin_cmd!("cargo-changeset")
             .args([
@@ -105,7 +165,9 @@ mod additional_packages {
             chart_yaml.contains("appVersion: \"1.0.0\""),
             "expected Chart.yaml appVersion still 1.0.0, got:\n{chart_yaml}"
         );
+    }
 
+    fn cover_crate_a_change_with_changeset(workspace: &TempDir) {
         // Step 9: Modify crate-a source
         fs::write(
             workspace.path().join("crates/crate-a/src/lib.rs"),
@@ -114,7 +176,7 @@ mod additional_packages {
         .expect("failed to write lib.rs");
 
         // Step 10: Commit the change
-        git_add_and_commit(&workspace, "Add feature");
+        git_add_and_commit(workspace, "Add feature");
 
         // Step 11: Verify fails (no changeset coverage)
         assert_cmd::cargo::cargo_bin_cmd!("cargo-changeset")
@@ -139,7 +201,7 @@ mod additional_packages {
 
         // Step 13: Add a changeset for crate-a
         write_changeset(
-            &workspace,
+            workspace,
             "bump-crate-a.md",
             "crate-a",
             "patch",
@@ -147,7 +209,7 @@ mod additional_packages {
         );
 
         // Step 14: Commit the changeset
-        git_add_and_commit(&workspace, "Add changeset");
+        git_add_and_commit(workspace, "Add changeset");
 
         // Step 15: Verify now passes
         assert_cmd::cargo::cargo_bin_cmd!("cargo-changeset")
@@ -177,59 +239,6 @@ mod additional_packages {
         assert!(
             chart_yaml.contains("version: \"2.0.0\""),
             "Chart.yaml should not change before release, got:\n{chart_yaml}"
-        );
-
-        // Step 18: Status shows projected versions
-        let status_output = assert_cmd::cargo::cargo_bin_cmd!("cargo-changeset")
-            .arg("status")
-            .current_dir(workspace.path())
-            .assert()
-            .success();
-
-        let status_stdout = String::from_utf8_lossy(&status_output.get_output().stdout);
-        assert!(
-            status_stdout.contains("crate-a: 1.0.0 -> 1.0.1"),
-            "expected crate-a projected release in status output, got:\n{status_stdout}"
-        );
-        assert!(
-            status_stdout.contains("my-helm-chart"),
-            "expected my-helm-chart in status output, got:\n{status_stdout}"
-        );
-
-        // Step 19: Release
-        assert_cmd::cargo::cargo_bin_cmd!("cargo-changeset")
-            .arg("release")
-            .current_dir(workspace.path())
-            .assert()
-            .success();
-
-        // Step 20: Assert crate-a bumped to 1.0.1
-        let crate_a_toml = fs::read_to_string(workspace.path().join("crates/crate-a/Cargo.toml"))
-            .expect("failed to read crate-a Cargo.toml after release");
-        assert!(
-            crate_a_toml.contains("version = \"1.0.1\""),
-            "expected crate-a version 1.0.1 after release, got:\n{crate_a_toml}"
-        );
-
-        // Step 21: Assert Chart.yaml auto-patched and appVersion tracked
-        let chart_yaml = fs::read_to_string(workspace.path().join("charts/my-chart/Chart.yaml"))
-            .expect("failed to read Chart.yaml after release");
-        assert!(
-            chart_yaml.contains(r"version: 2.0.1"),
-            "expected Chart.yaml auto-patched to 2.0.1, got:\n{chart_yaml}"
-        );
-        assert!(
-            chart_yaml.contains(r"appVersion: 1.0.1"),
-            "expected appVersion tracked to 1.0.1, got:\n{chart_yaml}"
-        );
-
-        // Step 22: Assert changeset file consumed
-        assert!(
-            !workspace
-                .path()
-                .join(".changeset/changesets/bump-crate-a.md")
-                .exists(),
-            "changeset file should be consumed after release"
         );
     }
 }

@@ -15,3 +15,6 @@ categories = ["development-tools::cargo-plugins"]
 changeset-core = { workspace = true }
 semver = { workspace = true }
 thiserror = { workspace = true }
+
+[lints]
+workspace = true

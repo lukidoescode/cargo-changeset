@@ -27,9 +27,9 @@ pub(super) fn run(args: VerifyArgs, start_path: &Path, writer: &dyn CliWriter) -
     let input = VerifyInputBuilder::default()
         .base(base)
         .head(args.head)
-        .allow_deleted_changesets(args.allow_deleted_changesets)
-        .exclude_dependents(args.exclude_dependents)
-        .ignore_dirty(args.ignore_dirty)
+        .allow_deleted_changesets(args.coverage.allow_deleted_changesets)
+        .exclude_dependents(args.coverage.exclude_dependents)
+        .ignore_dirty(args.coverage.ignore_dirty)
         .build()
         .expect("all fields have defaults");
 
@@ -81,13 +81,13 @@ fn print_outcome(outcome: &VerifyOutcome, quiet: bool, writer: &dyn CliWriter) -
             if !quiet {
                 writer.raw_stderr(&formatter.format_failure(verification));
             }
-            if !verification.deleted_changesets().is_empty() {
-                Err(CliError::ChangesetDeleted {
-                    paths: verification.deleted_changesets().clone(),
-                })
-            } else {
+            if verification.deleted_changesets().is_empty() {
                 Err(CliError::VerificationFailed {
                     uncovered_count: verification.uncovered_packages().len(),
+                })
+            } else {
+                Err(CliError::ChangesetDeleted {
+                    paths: verification.deleted_changesets().clone(),
                 })
             }
         }
@@ -138,7 +138,7 @@ mod tests {
         let result = print_outcome(&VerifyOutcome::NoChanges, true, &writer);
 
         assert!(result.is_ok());
-        assert!(writer.stdout_entries().is_empty());
+        assert_eq!(writer.stdout_entries(), []);
     }
 
     #[test]
@@ -195,7 +195,7 @@ mod tests {
         let result = print_outcome(&VerifyOutcome::Success(verification), true, &writer);
 
         assert!(result.is_ok());
-        assert!(writer.stdout_entries().is_empty());
+        assert_eq!(writer.stdout_entries(), []);
     }
 
     #[test]
@@ -211,8 +211,7 @@ mod tests {
 
         let result = print_outcome(&VerifyOutcome::Failed(verification), false, &writer);
 
-        assert!(result.is_err());
-        match result.unwrap_err() {
+        match result.expect_err("failed verification should return an error") {
             CliError::VerificationFailed { uncovered_count } => {
                 assert_eq!(uncovered_count, 1);
             }
@@ -228,8 +227,7 @@ mod tests {
 
         let result = print_outcome(&VerifyOutcome::Failed(verification), false, &writer);
 
-        assert!(result.is_err());
-        match result.unwrap_err() {
+        match result.expect_err("failed verification should return an error") {
             CliError::ChangesetDeleted { paths } => {
                 assert_eq!(paths.len(), 1);
             }
@@ -246,7 +244,7 @@ mod tests {
         let result = print_outcome(&VerifyOutcome::Failed(verification), true, &writer);
 
         assert!(result.is_err());
-        assert!(writer.stdout_entries().is_empty());
-        assert!(writer.stderr_entries().is_empty());
+        assert_eq!(writer.stdout_entries(), []);
+        assert_eq!(writer.stderr_entries(), Vec::<String>::new());
     }
 }

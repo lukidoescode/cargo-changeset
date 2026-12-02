@@ -29,7 +29,7 @@ struct ParsedGraduateArgs {
     all: bool,
 }
 
-pub(super) fn run(args: ReleaseArgs, start_path: &Path, writer: &dyn CliWriter) -> Result<()> {
+pub(super) fn run(args: &ReleaseArgs, start_path: &Path, writer: &dyn CliWriter) -> Result<()> {
     let project_provider = FileSystemProjectProvider::new();
     let loaded = LoadedProject::load(&project_provider, start_path)?;
     let project = loaded.project();
@@ -69,9 +69,9 @@ pub(super) fn run(args: ReleaseArgs, start_path: &Path, writer: &dyn CliWriter) 
     let input = ReleaseInputBuilder::default()
         .dry_run(args.dry_run)
         .convert_inherited(args.convert)
-        .no_commit(args.no_commit)
-        .no_tags(args.no_tags)
-        .keep_changesets(args.keep_changesets)
+        .no_commit(args.git.no_commit)
+        .no_tags(args.git.no_tags)
+        .keep_changesets(args.git.keep_changesets)
         .force(args.force)
         .per_package_config(per_package_config)
         .global_prerelease(parsed_prerelease.and_then(|p| p.global))
@@ -579,6 +579,6 @@ mod tests {
 
         print_git_result(&git, &writer);
 
-        assert!(writer.stdout_entries().is_empty());
+        assert_eq!(writer.stdout_entries(), []);
     }
 }

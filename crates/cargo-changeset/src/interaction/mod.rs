@@ -56,15 +56,14 @@ impl InteractionProvider for TerminalInteractionProvider {
         }
 
         let default_labels: Vec<String>;
-        let items: &[String] = match display_labels {
-            Some(labels) => labels,
-            None => {
-                default_labels = available
-                    .iter()
-                    .map(|p| format!("{} ({})", p.name(), p.version()))
-                    .collect();
-                &default_labels
-            }
+        let items: &[String] = if let Some(labels) = display_labels {
+            labels
+        } else {
+            default_labels = available
+                .iter()
+                .map(|p| format!("{} ({})", p.name(), p.version()))
+                .collect();
+            &default_labels
         };
 
         let selection = MultiSelect::new()
@@ -256,7 +255,9 @@ impl InitInteractionProvider for TerminalInitInteractionProvider {
         };
         let comparison_links = select_comparison_links().map_err(cli_error_to_operation_error)?;
 
-        let comparison_links_template = if comparison_links != ComparisonLinks::Disabled {
+        let comparison_links_template = if comparison_links == ComparisonLinks::Disabled {
+            None
+        } else {
             let template =
                 prompt_comparison_links_template().map_err(cli_error_to_operation_error)?;
             if template.is_empty() {
@@ -264,8 +265,6 @@ impl InitInteractionProvider for TerminalInitInteractionProvider {
             } else {
                 Some(template)
             }
-        } else {
-            None
         };
 
         let dep_template =
@@ -512,7 +511,7 @@ fn select_bool(prompt: &str, default: bool) -> CliResult<Option<bool>> {
 }
 
 fn select_tag_format(is_single_package: bool) -> CliResult<changeset_manifest::TagFormat> {
-    let default_idx: usize = if is_single_package { 0 } else { 1 };
+    let default_idx = usize::from(!is_single_package);
     let selection = select_variant::<TagFormatSelectionOption>("Select tag format", default_idx)?;
     Ok(selection
         .ok_or(CliError::Operation(OperationError::Cancelled))?

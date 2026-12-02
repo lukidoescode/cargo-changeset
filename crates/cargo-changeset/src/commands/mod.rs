@@ -64,6 +64,12 @@ pub(crate) struct VerifyArgs {
     #[arg(long, short = 'q')]
     pub quiet: bool,
 
+    #[command(flatten)]
+    pub coverage: VerifyCoverageArgs,
+}
+
+#[derive(Args)]
+pub(crate) struct VerifyCoverageArgs {
     /// Allow deleted changeset files (not recommended)
     #[arg(long, short = 'd')]
     pub allow_deleted_changesets: bool,
@@ -87,17 +93,8 @@ pub(crate) struct ReleaseArgs {
     #[arg(long)]
     pub convert: bool,
 
-    /// Skip all git operations (commit and tags); allows dirty working tree
-    #[arg(long)]
-    pub no_commit: bool,
-
-    /// Skip creating git tags
-    #[arg(long)]
-    pub no_tags: bool,
-
-    /// Keep changeset files after release (do not delete them)
-    #[arg(long)]
-    pub keep_changesets: bool,
+    #[command(flatten)]
+    pub git: ReleaseGitArgs,
 
     /// Create pre-release for specific crate(s). Format: "crate:tag" or just "tag".
     /// Can be specified multiple times. If no crate specified, applies to all.
@@ -117,6 +114,21 @@ pub(crate) struct ReleaseArgs {
     /// Can be specified multiple times.
     #[arg(long, value_name = "CRATE", num_args = 0..=1, default_missing_value = "")]
     pub graduate: Vec<String>,
+}
+
+#[derive(Args)]
+pub(crate) struct ReleaseGitArgs {
+    /// Skip all git operations (commit and tags); allows dirty working tree
+    #[arg(long)]
+    pub no_commit: bool,
+
+    /// Skip creating git tags
+    #[arg(long)]
+    pub no_tags: bool,
+
+    /// Keep changeset files after release (do not delete them)
+    #[arg(long)]
+    pub keep_changesets: bool,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -365,7 +377,7 @@ impl Commands {
         let writer = StdoutCliWriter;
         match self {
             Self::Add(args) => (
-                add::run(args, start_path, &writer),
+                add::run(&args, start_path, &writer),
                 ExecuteResult { quiet: false },
             ),
             Self::Verify(args) => {
@@ -380,11 +392,11 @@ impl Commands {
                 ExecuteResult { quiet: false },
             ),
             Self::Release(args) => (
-                release::run(args, start_path, &writer),
+                release::run(&args, start_path, &writer),
                 ExecuteResult { quiet: false },
             ),
             Self::Init(args) => (
-                init::run(args, start_path, &writer),
+                init::run(&args, start_path, &writer),
                 ExecuteResult { quiet: false },
             ),
             Self::Manage(args) => (
@@ -408,14 +420,14 @@ pub(super) fn dialoguer_to_operation_error(e: dialoguer::Error) -> OperationErro
 pub(super) fn cli_error_to_operation_error(e: crate::error::CliError) -> OperationError {
     use crate::error::CliError;
     match e {
-        CliError::Io(io) => OperationError::Io(io),
+        CliError::Io(io) | CliError::CurrentDir(io) | CliError::EditorFailed { source: io } => {
+            OperationError::Io(io)
+        }
         CliError::NotATty => OperationError::InteractionRequired,
-        CliError::EditorFailed { source } => OperationError::Io(source),
         CliError::Core(e) => OperationError::Core(e),
         CliError::Git(e) => OperationError::Git(e),
         CliError::Project(e) => OperationError::Project(e),
         CliError::Operation(e) => e,
-        CliError::CurrentDir(io) => OperationError::Io(io),
         CliError::ManifestFormatRequired | CliError::IncompleteArgs => {
             OperationError::InteractionRequired
         }
@@ -482,8 +494,7 @@ mod dialoguer_conversion_tests {
 
         assert!(
             result.to_string().contains("IO error"),
-            "expected display to contain 'IO error', got: {}",
-            result
+            "expected display to contain 'IO error', got: {result}"
         );
         match result {
             OperationError::Io(inner) => {
