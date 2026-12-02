@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use changeset_changelog::{Changelog, RepositoryInfo, VersionRelease};
+use changeset_changelog::{Changelog, VersionRelease};
 
 use crate::Result;
 use crate::traits::{ChangelogWriteResult, ChangelogWriter};
@@ -26,8 +26,7 @@ impl ChangelogWriter for FileSystemChangelogWriter {
         &self,
         changelog_path: &Path,
         release: &VersionRelease,
-        repo_info: Option<&RepositoryInfo>,
-        previous_version: Option<&str>,
+        comparison_url: Option<&str>,
     ) -> Result<ChangelogWriteResult> {
         let created = !changelog_path.exists();
 
@@ -37,7 +36,7 @@ impl ChangelogWriter for FileSystemChangelogWriter {
             Changelog::from_file(changelog_path)?
         };
 
-        changelog.add_release(release, repo_info, previous_version);
+        changelog.add_release(release, comparison_url);
         changelog.write_to_file(changelog_path)?;
 
         Ok(ChangelogWriteResult::new(
@@ -91,7 +90,7 @@ mod tests {
         let writer = FileSystemChangelogWriter::new();
 
         let release = create_test_release();
-        let result = writer.write_release(&changelog_path, &release, None, None)?;
+        let result = writer.write_release(&changelog_path, &release, None)?;
 
         assert!(result.created());
         assert!(changelog_path.exists());
@@ -111,14 +110,14 @@ mod tests {
         let writer = FileSystemChangelogWriter::new();
 
         let release1 = create_test_release();
-        writer.write_release(&changelog_path, &release1, None, None)?;
+        writer.write_release(&changelog_path, &release1, None)?;
 
         let release2 = VersionRelease::new(
             Version::new(1, 1, 0),
             NaiveDate::from_ymd_opt(2025, 2, 1).expect("valid date"),
             vec![ChangelogEntry::new(ChangeCategory::Fixed, "Bug fix")],
         );
-        let result = writer.write_release(&changelog_path, &release2, None, Some("1.0.0"))?;
+        let result = writer.write_release(&changelog_path, &release2, None)?;
 
         assert!(!result.created());
 
@@ -146,27 +145,6 @@ mod tests {
         let writer = FileSystemChangelogWriter::new();
 
         assert!(writer.changelog_exists(&changelog_path));
-
-        Ok(())
-    }
-
-    #[test]
-    fn adds_comparison_link_with_repo_info() -> anyhow::Result<()> {
-        let dir = TempDir::new()?;
-        let changelog_path = dir.path().join("CHANGELOG.md");
-        let writer = FileSystemChangelogWriter::new();
-
-        let release = VersionRelease::new(
-            Version::new(1, 1, 0),
-            NaiveDate::from_ymd_opt(2025, 2, 1).expect("valid date"),
-            vec![ChangelogEntry::new(ChangeCategory::Fixed, "Bug fix")],
-        );
-
-        let repo_info = RepositoryInfo::from_url("https://github.com/owner/repo")?;
-        writer.write_release(&changelog_path, &release, Some(&repo_info), Some("1.0.0"))?;
-
-        let content = std::fs::read_to_string(&changelog_path)?;
-        assert!(content.contains("[1.1.0]: https://github.com/owner/repo/compare/v1.0.0...v1.1.0"));
 
         Ok(())
     }

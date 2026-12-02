@@ -1,4 +1,5 @@
 mod error;
+mod loaded_project;
 pub(crate) mod none_bump;
 pub mod operations;
 pub(crate) mod planner;
@@ -11,4 +12,8 @@ pub mod verification;
 #[allow(clippy::missing_panics_doc)]
 pub mod mocks;
 
-pub use error::{CompensationFailure, OperationError, Result, parse_prerelease_tag};
+pub use error::{
+    CompensationFailure, FileRestoreFailure, OperationError, Result, parse_prerelease_tag,
+};
+pub use loaded_project::LoadedProject;
+pub use types::FileContent;

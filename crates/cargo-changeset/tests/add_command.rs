@@ -83,8 +83,7 @@ mod non_interactive {
             .stdout(contains("Using package: test-crate"))
             .stdout(contains("Created changeset"))
             .stdout(contains(format!(
-                ".changeset{sep}changesets{sep}",
-                sep = MAIN_SEPARATOR_STR
+                ".changeset{MAIN_SEPARATOR_STR}changesets{MAIN_SEPARATOR_STR}"
             )))
             .stdout(contains("Fixed a bug"));
 
@@ -96,7 +95,7 @@ mod non_interactive {
 
         let files: Vec<_> = fs::read_dir(&changeset_dir)
             .expect("read dir")
-            .filter_map(|e| e.ok())
+            .filter_map(Result::ok)
             .filter(|e| e.path().extension().is_some_and(|ext| ext == "md"))
             .collect();
 
@@ -311,7 +310,7 @@ mod non_interactive {
         let changeset_dir = workspace.path().join(".changeset/changesets");
         let files: Vec<_> = fs::read_dir(&changeset_dir)
             .expect("read dir")
-            .filter_map(|e| e.ok())
+            .filter_map(Result::ok)
             .filter(|e| e.path().extension().is_some_and(|ext| ext == "md"))
             .collect();
 
@@ -375,7 +374,7 @@ mod non_interactive {
         let changeset_dir = workspace.path().join(".changeset/changesets");
         let files: Vec<_> = fs::read_dir(&changeset_dir)
             .expect("read dir")
-            .filter_map(|e| e.ok())
+            .filter_map(Result::ok)
             .filter(|e| e.path().extension().is_some_and(|ext| ext == "md"))
             .collect();
 
@@ -401,7 +400,7 @@ mod non_interactive {
         let changeset_dir = workspace.path().join(".changeset/changesets");
         let files: Vec<_> = fs::read_dir(&changeset_dir)
             .expect("read dir")
-            .filter_map(|e| e.ok())
+            .filter_map(Result::ok)
             .filter(|e| e.path().extension().is_some_and(|ext| ext == "md"))
             .collect();
 
@@ -483,7 +482,7 @@ mod non_interactive {
         let changeset_dir = workspace.path().join(".changeset/changesets");
         let files: Vec<_> = fs::read_dir(&changeset_dir)
             .expect("read dir")
-            .filter_map(|e| e.ok())
+            .filter_map(Result::ok)
             .filter(|e| e.path().extension().is_some_and(|ext| ext == "md"))
             .collect();
         assert_eq!(files.len(), 1, "should have one changeset file");
@@ -535,7 +534,7 @@ mod non_interactive {
         let changeset_dir = workspace.path().join(".changeset/changesets");
         let files: Vec<_> = fs::read_dir(&changeset_dir)
             .expect("read dir")
-            .filter_map(|e| e.ok())
+            .filter_map(Result::ok)
             .filter(|e| e.path().extension().is_some_and(|ext| ext == "md"))
             .collect();
 
@@ -923,7 +922,7 @@ MOCK_EDITOR_EOF
 
         let files: Vec<_> = fs::read_dir(&changeset_dir)
             .expect("read dir")
-            .filter_map(|e| e.ok())
+            .filter_map(Result::ok)
             .filter(|e| e.path().extension().is_some_and(|ext| ext == "md"))
             .collect();
         assert_eq!(files.len(), 1, "should have one changeset file");
@@ -1017,7 +1016,7 @@ MOCK_EDITOR_EOF
         let changeset_dir = workspace.path().join(".changeset/changesets");
         let files: Vec<_> = fs::read_dir(&changeset_dir)
             .expect("read dir")
-            .filter_map(|e| e.ok())
+            .filter_map(Result::ok)
             .filter(|e| e.path().extension().is_some_and(|ext| ext == "md"))
             .collect();
         assert_eq!(files.len(), 1, "should have one changeset file");
@@ -1112,7 +1111,7 @@ MOCK_EDITOR_EOF
         let changeset_dir = workspace.path().join(".changeset/changesets");
         let files: Vec<_> = fs::read_dir(&changeset_dir)
             .expect("read dir")
-            .filter_map(|e| e.ok())
+            .filter_map(Result::ok)
             .filter(|e| e.path().extension().is_some_and(|ext| ext == "md"))
             .collect();
 
@@ -1165,7 +1164,7 @@ MOCK_EDITOR_EOF
         let changeset_dir = workspace.path().join(".changeset/changesets");
         let files: Vec<_> = fs::read_dir(&changeset_dir)
             .expect("read dir")
-            .filter_map(|e| e.ok())
+            .filter_map(Result::ok)
             .filter(|e| e.path().extension().is_some_and(|ext| ext == "md"))
             .collect();
 
@@ -1265,7 +1264,7 @@ MOCK_EDITOR_EOF
 
         let files: Vec<_> = fs::read_dir(&changeset_dir)
             .expect("read dir")
-            .filter_map(|e| e.ok())
+            .filter_map(Result::ok)
             .filter(|e| e.path().extension().is_some_and(|ext| ext == "md"))
             .collect();
         assert_eq!(files.len(), 1, "should have one changeset file");
@@ -1321,7 +1320,7 @@ MOCK_EDITOR_EOF
         let changeset_dir = workspace.path().join(".changeset/changesets");
         let files: Vec<_> = fs::read_dir(&changeset_dir)
             .expect("read dir")
-            .filter_map(|e| e.ok())
+            .filter_map(Result::ok)
             .filter(|e| e.path().extension().is_some_and(|ext| ext == "md"))
             .collect();
 

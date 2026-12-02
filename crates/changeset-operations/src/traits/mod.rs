@@ -2,13 +2,14 @@ mod additional_package_interaction;
 mod additional_package_writer;
 mod changelog_writer;
 mod changeset_io;
+mod file_snapshot_io;
 mod git_provider;
 mod inherited_version_checker;
 mod init_interaction;
 mod interaction;
 mod manage_interaction;
 mod manifest_writer;
-mod project_provider;
+mod project;
 mod release_state_io;
 mod version_tracking_dependency_writer;
 
@@ -18,6 +19,7 @@ pub use additional_package_interaction::{
 pub use additional_package_writer::AdditionalPackageConfigWriter;
 pub use changelog_writer::{ChangelogWriteResult, ChangelogWriter};
 pub use changeset_io::{ChangesetReader, ChangesetWriter};
+pub use file_snapshot_io::FileSnapshotIO;
 pub use git_provider::{
     FullGitProvider, GitCommitProvider, GitDiffProvider, GitStagingProvider, GitStatusProvider,
     GitTagProvider, GitWorkdirDiffProvider,
@@ -39,6 +41,8 @@ pub use manifest_writer::{
     LockfileUpdater, ManifestDependencyWriter, ManifestMetadataWriter, ManifestVersionWriter,
     WorkspaceVersionManager,
 };
-pub use project_provider::{DependencyGraphProvider, ProjectProvider};
+pub use project::{
+    AdditionalPackageDiscoverer, ChangesetDirectoryProvider, DependencyGraphProvider, ProjectLoader,
+};
 pub use release_state_io::ReleaseStateIO;
 pub use version_tracking_dependency_writer::VersionTrackingDependencyWriter;

@@ -332,7 +332,6 @@ dependencies = [
  "changeset-core",
  "semver",
  "thiserror",
- "toml",
 ]
 
 [[package]]

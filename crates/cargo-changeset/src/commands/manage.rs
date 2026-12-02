@@ -3,6 +3,7 @@ use std::path::Path;
 use dialoguer::{Input, Select};
 
 use changeset_core::PackageInfo;
+use changeset_operations::LoadedProject;
 use changeset_operations::operations::{
     GraduationDirectInput, GraduationDirectOperation, GraduationEvent, GraduationManageOperation,
     PrereleaseDirectInput, PrereleaseDirectOperation, PrereleaseEvent, PrereleaseManageOperation,
@@ -173,25 +174,22 @@ fn run_prerelease(
     let no_flags_provided =
         args.add.is_empty() && args.remove.is_empty() && args.graduate.is_empty() && !args.list;
 
-    let events = if no_flags_provided {
-        if !is_interactive() {
-            return Err(CliError::NotATty);
-        }
+    if no_flags_provided && !is_interactive() {
+        return Err(CliError::NotATty);
+    }
 
-        let interaction = TerminalManageInteractionProvider;
+    let loaded = LoadedProject::load(&FileSystemProjectProvider::new(), start_path)?;
+
+    let events = if no_flags_provided {
         let operation = PrereleaseManageOperation::new(
-            FileSystemProjectProvider::new(),
             FileSystemReleaseStateIO::new(),
-            interaction,
+            TerminalManageInteractionProvider,
         );
-        operation.execute(start_path)?
+        operation.execute(&loaded)?
     } else {
-        let operation = PrereleaseDirectOperation::new(
-            FileSystemProjectProvider::new(),
-            FileSystemReleaseStateIO::new(),
-        );
+        let operation = PrereleaseDirectOperation::new(FileSystemReleaseStateIO::new());
         let input = PrereleaseDirectInput::new(args.add, args.remove, args.graduate, args.list);
-        operation.execute(start_path, &input)?
+        operation.execute(&loaded, &input)?
     };
 
     print_prerelease_events(&events, writer);
@@ -205,25 +203,22 @@ fn run_graduation(
 ) -> Result<()> {
     let no_flags_provided = args.add.is_empty() && args.remove.is_empty() && !args.list;
 
-    let events = if no_flags_provided {
-        if !is_interactive() {
-            return Err(CliError::NotATty);
-        }
+    if no_flags_provided && !is_interactive() {
+        return Err(CliError::NotATty);
+    }
 
-        let interaction = TerminalManageInteractionProvider;
+    let loaded = LoadedProject::load(&FileSystemProjectProvider::new(), start_path)?;
+
+    let events = if no_flags_provided {
         let operation = GraduationManageOperation::new(
-            FileSystemProjectProvider::new(),
             FileSystemReleaseStateIO::new(),
-            interaction,
+            TerminalManageInteractionProvider,
         );
-        operation.execute(start_path)?
+        operation.execute(&loaded)?
     } else {
-        let operation = GraduationDirectOperation::new(
-            FileSystemProjectProvider::new(),
-            FileSystemReleaseStateIO::new(),
-        );
+        let operation = GraduationDirectOperation::new(FileSystemReleaseStateIO::new());
         let input = GraduationDirectInput::new(args.add, args.remove, args.list);
-        operation.execute(start_path, &input)?
+        operation.execute(&loaded, &input)?
     };
 
     print_graduation_events(&events, writer);

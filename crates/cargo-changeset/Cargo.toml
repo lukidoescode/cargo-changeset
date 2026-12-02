@@ -5,7 +5,6 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-homepage.workspace = true
 authors.workspace = true
 description = "A cargo subcommand for managing changesets"
 readme = "../../README.md"
@@ -41,3 +40,6 @@ semver = { workspace = true }
 serde_json = { workspace = true }
 indoc = "2.0.7"
 temp-env = "0.3.6"
+
+[lints]
+workspace = true

@@ -341,12 +341,12 @@ fn verify_fails_on_malformed_changeset() {
         .expect("failed to create .changeset/changesets");
     fs::write(
         workspace.path().join(".changeset/changesets/malformed.md"),
-        r#"---
+        r"---
 invalid yaml {{{ not closed
 ---
 
 This changeset is malformed.
-"#,
+",
     )
     .expect("failed to write malformed changeset");
 

@@ -284,7 +284,7 @@ mod tests {
             NoneBumpBehavior::PromoteToPatch,
         ] {
             let result = apply_none_bump_behavior(vec![], behavior, "auto")?;
-            assert!(result.is_empty());
+            assert_eq!(result, []);
         }
         Ok(())
     }
@@ -316,6 +316,6 @@ mod tests {
 
     #[test]
     fn find_none_only_packages_returns_empty_for_empty_input() {
-        assert!(find_none_only_packages(&[]).is_empty());
+        assert_eq!(find_none_only_packages(&[]), Vec::<String>::new());
     }
 }

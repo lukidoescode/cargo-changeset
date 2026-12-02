@@ -12,7 +12,7 @@ use changeset_test_helpers::workspaces::{
     create_workspace_with_prerelease_dependency,
     create_workspace_with_version_tracking_additional_to_cargo,
 };
-use predicates::str::is_match;
+use predicates::str::{contains, is_match};
 
 #[test]
 fn release_bumps_chart_yaml_version_and_preserves_inline_comments() {
@@ -365,17 +365,18 @@ fn release_dep_chain_cascading_auto_patch() {
         "expected pkg-b upstreamVersion updated to 1.0.1, got:\n{pkg_b_manifest}"
     );
 
-    let pkg_c_manifest = fs::read_to_string(workspace.path().join("packages/pkg-c/manifest.json"))
-        .expect("failed to read pkg-c manifest.json");
+    let transitive_dependent_manifest =
+        fs::read_to_string(workspace.path().join("packages/pkg-c/manifest.json"))
+            .expect("failed to read pkg-c manifest.json");
     assert!(
-        pkg_c_manifest.contains("\"version\": \"3.0.1\"")
-            || pkg_c_manifest.contains("\"version\":\"3.0.1\""),
-        "expected pkg-c auto-bumped to 3.0.1, got:\n{pkg_c_manifest}"
+        transitive_dependent_manifest.contains("\"version\": \"3.0.1\"")
+            || transitive_dependent_manifest.contains("\"version\":\"3.0.1\""),
+        "expected pkg-c auto-bumped to 3.0.1, got:\n{transitive_dependent_manifest}"
     );
     assert!(
-        pkg_c_manifest.contains("\"upstreamVersion\": \"2.0.1\"")
-            || pkg_c_manifest.contains("\"upstreamVersion\":\"2.0.1\""),
-        "expected pkg-c upstreamVersion updated to 2.0.1, got:\n{pkg_c_manifest}"
+        transitive_dependent_manifest.contains("\"upstreamVersion\": \"2.0.1\"")
+            || transitive_dependent_manifest.contains("\"upstreamVersion\":\"2.0.1\""),
+        "expected pkg-c upstreamVersion updated to 2.0.1, got:\n{transitive_dependent_manifest}"
     );
 }
 
@@ -483,7 +484,7 @@ fn release_preserves_structure_in_json_version_tracking_manifest() {
     );
 
     assert_eq!(
-        parsed.get("extraField").and_then(|v| v.as_i64()),
+        parsed.get("extraField").and_then(serde_json::Value::as_i64),
         Some(42),
         "expected extraField preserved, got:\n{app_json_content}"
     );
@@ -795,10 +796,10 @@ crate-a = { path = "crates/crate-a", version = "1.0.0" }
         )
         .crate_toml_extra(
             "crate-b",
-            r#"
+            r"
 [dependencies]
 crate-a = { workspace = true }
-"#,
+",
         )
         .build();
 
@@ -835,5 +836,119 @@ crate-a = { workspace = true }
     assert!(
         root_content.contains(r#"version = "1.1.0""#),
         "workspace.dependencies version should be updated to 1.1.0, got:\n{root_content}"
+    );
+}
+
+#[test]
+fn release_convert_rewrites_all_inherited_crates_and_keeps_workspace_resolvable() {
+    let workspace = WorkspaceBuilder::virtual_workspace()
+        .workspace_package("[workspace.package]\nversion = \"1.0.0\"\nedition = \"2021\"\n")
+        .crate_member_with_inherited_version("crate-a", "crates/crate-a")
+        .crate_member_with_inherited_version("crate-b", "crates/crate-b")
+        .with_git()
+        .with_changeset_dir()
+        .build();
+    write_changeset(&workspace, "fix.md", "crate-a", "patch", "Fix a bug");
+    git_add_and_commit(&workspace, "Add changeset");
+
+    assert_cmd::cargo::cargo_bin_cmd!("cargo-changeset")
+        .args(["release", "--convert"])
+        .current_dir(workspace.path())
+        .assert()
+        .success()
+        .stdout(contains("Converting inherited versions to explicit:"))
+        .stdout(contains("  - crate-a\n"))
+        .stdout(contains("  - crate-b\n"))
+        .stdout(contains(
+            "Removing workspace.package.version (1.0.0) from Cargo.toml",
+        ));
+
+    let crate_a_toml = fs::read_to_string(workspace.path().join("crates/crate-a/Cargo.toml"))
+        .expect("failed to read crate-a Cargo.toml");
+    assert!(
+        crate_a_toml.contains(r#"version = "1.0.1""#)
+            && !crate_a_toml.contains("version.workspace"),
+        "expected crate-a to have explicit version 1.0.1, got:\n{crate_a_toml}"
+    );
+
+    let unreleased_crate_toml =
+        fs::read_to_string(workspace.path().join("crates/crate-b/Cargo.toml"))
+            .expect("failed to read crate-b Cargo.toml");
+    assert!(
+        unreleased_crate_toml.contains(r#"version = "1.0.0""#)
+            && !unreleased_crate_toml.contains("version.workspace"),
+        "expected unreleased crate-b to have explicit version 1.0.0, got:\n{unreleased_crate_toml}"
+    );
+
+    let root_toml = fs::read_to_string(workspace.path().join("Cargo.toml"))
+        .expect("failed to read root Cargo.toml");
+    assert!(
+        !root_toml.contains("version ="),
+        "expected workspace.package.version to be removed, got:\n{root_toml}"
+    );
+
+    let status = Command::new("git")
+        .args(["status", "--porcelain"])
+        .current_dir(workspace.path())
+        .output()
+        .expect("failed to run git status");
+    let status_output = String::from_utf8_lossy(&status.stdout);
+    assert!(
+        status_output.trim().is_empty(),
+        "expected all converted manifests to be committed, got:\n{status_output}"
+    );
+
+    let metadata = Command::new("cargo")
+        .args(["metadata", "--no-deps", "--format-version", "1"])
+        .current_dir(workspace.path())
+        .output()
+        .expect("failed to run cargo metadata");
+    assert!(
+        metadata.status.success(),
+        "expected workspace to resolve after conversion:\n{}",
+        String::from_utf8_lossy(&metadata.stderr)
+    );
+}
+
+#[test]
+fn release_dry_run_convert_lists_inherited_crates() {
+    let workspace = WorkspaceBuilder::virtual_workspace()
+        .workspace_package("[workspace.package]\nversion = \"1.0.0\"\nedition = \"2021\"\n")
+        .crate_member_with_inherited_version("crate-a", "crates/crate-a")
+        .crate_member_with_inherited_version("crate-b", "crates/crate-b")
+        .with_git()
+        .with_changeset_dir()
+        .build();
+    write_changeset(&workspace, "fix.md", "crate-a", "patch", "Fix a bug");
+    git_add_and_commit(&workspace, "Add changeset");
+    let manifest_paths = [
+        "Cargo.toml",
+        "crates/crate-a/Cargo.toml",
+        "crates/crate-b/Cargo.toml",
+    ];
+    let read_manifests = || {
+        manifest_paths.map(|path| {
+            fs::read_to_string(workspace.path().join(path))
+                .unwrap_or_else(|err| panic!("failed to read {path}: {err}"))
+        })
+    };
+    let manifests_before = read_manifests();
+
+    assert_cmd::cargo::cargo_bin_cmd!("cargo-changeset")
+        .args(["release", "--dry-run", "--convert"])
+        .current_dir(workspace.path())
+        .assert()
+        .success()
+        .stdout(contains("Converting inherited versions to explicit:"))
+        .stdout(contains("  - crate-a\n"))
+        .stdout(contains("  - crate-b\n"))
+        .stdout(contains(
+            "Removing workspace.package.version (1.0.0) from Cargo.toml",
+        ));
+
+    assert_eq!(
+        read_manifests(),
+        manifests_before,
+        "dry run should leave all manifests unchanged"
     );
 }

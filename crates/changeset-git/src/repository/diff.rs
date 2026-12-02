@@ -584,7 +584,7 @@ mod tests {
         let (_dir, repo) = setup_test_repo()?;
 
         let changes = repo.uncommitted_changes()?;
-        assert!(changes.is_empty());
+        assert_eq!(changes, []);
 
         Ok(())
     }

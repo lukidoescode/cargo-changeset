@@ -6,7 +6,6 @@ use dialoguer::{Confirm, Input, Select};
 
 use changeset_core::{AdditionalPackageDeclaration, ManifestFormat};
 use changeset_manifest::AdditionalPackageUpdate;
-use changeset_operations::OperationError;
 use changeset_operations::operations::{
     AdditionalPackageAddInput, AdditionalPackageDirectAddOperation,
     AdditionalPackageDirectEditOperation, AdditionalPackageDirectRemoveOperation,
@@ -19,8 +18,10 @@ use changeset_operations::operations::{
 };
 use changeset_operations::providers::{FileSystemManifestWriter, FileSystemProjectProvider};
 use changeset_operations::traits::{
-    AdditionalPackageField, AdditionalPackageInteractionProvider, MenuSelection, ProjectProvider,
+    AdditionalPackageField, AdditionalPackageInteractionProvider, MenuSelection,
 };
+use changeset_operations::{LoadedProject, OperationError};
+use changeset_project::PackageChangesetConfig;
 
 use crate::environment::is_interactive;
 use crate::error::{CliError, Result};
@@ -174,27 +175,6 @@ struct PackageDependenciesSelectionMenuItem {
 struct TerminalAdditionalPackageInteractionProvider {
     default_manifest_path: Mutex<Option<PathBuf>>,
     last_manifest_path: Mutex<Option<PathBuf>>,
-}
-
-impl TerminalAdditionalPackageInteractionProvider {
-    fn select_package(
-        &self,
-        prompt: &str,
-        items: &[PackageDependenciesSelectionMenuItem],
-    ) -> changeset_operations::Result<MenuSelection<String>> {
-        let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
-
-        let selection = Select::new()
-            .with_prompt(prompt)
-            .items(&labels)
-            .interact_opt()
-            .map_err(super::dialoguer_to_operation_error)?;
-
-        Ok(match selection {
-            Some(index) => MenuSelection::Selected(items[index].name.clone()),
-            None => MenuSelection::Cancelled,
-        })
-    }
 }
 
 impl AdditionalPackageInteractionProvider for TerminalAdditionalPackageInteractionProvider {
@@ -406,15 +386,16 @@ fn run_add(
             manifest_format: format,
             manifest_version_field_path: version_field_path,
         };
-        let op = AdditionalPackageDirectAddOperation::new(project_provider(), manifest_writer());
-        op.execute(start_path, input)?
+        let loaded = load_project(start_path)?;
+        let op = AdditionalPackageDirectAddOperation::new(manifest_writer());
+        op.execute(&loaded, input)?
     } else if is_interactive() {
+        let loaded = load_project(start_path)?;
         let op = AdditionalPackageInteractiveAddOperation::new(
-            project_provider(),
             manifest_writer(),
             TerminalAdditionalPackageInteractionProvider::default(),
         );
-        op.execute(start_path)?
+        op.execute(&loaded)?
     } else if has_all_required {
         return Err(CliError::ManifestFormatRequired);
     } else {
@@ -431,15 +412,16 @@ fn run_remove(
     writer: &dyn CliWriter,
 ) -> Result<()> {
     let events = if let Some(name) = args.name {
-        let op = AdditionalPackageDirectRemoveOperation::new(project_provider(), manifest_writer());
-        op.execute(start_path, &name)?
+        let loaded = load_project(start_path)?;
+        let op = AdditionalPackageDirectRemoveOperation::new(manifest_writer());
+        op.execute(&loaded, &name)?
     } else if is_interactive() {
+        let loaded = load_project(start_path)?;
         let op = AdditionalPackageInteractiveRemoveOperation::new(
-            project_provider(),
             manifest_writer(),
             TerminalAdditionalPackageInteractionProvider::default(),
         );
-        op.execute(start_path)?
+        op.execute(&loaded)?
     } else {
         return Err(CliError::IncompleteArgs);
     };
@@ -472,15 +454,16 @@ fn run_edit(
             manifest_version_field_path: args.version_field_path,
         };
         let input = AdditionalPackageEditInput { name, updates };
-        let op = AdditionalPackageDirectEditOperation::new(project_provider(), manifest_writer());
-        op.execute(start_path, input)?
+        let loaded = load_project(start_path)?;
+        let op = AdditionalPackageDirectEditOperation::new(manifest_writer());
+        op.execute(&loaded, input)?
     } else if is_interactive() {
+        let loaded = load_project(start_path)?;
         let op = AdditionalPackageInteractiveEditOperation::new(
-            project_provider(),
             manifest_writer(),
             TerminalAdditionalPackageInteractionProvider::default(),
         );
-        op.execute(start_path)?
+        op.execute(&loaded)?
     } else {
         return Err(CliError::IncompleteArgs);
     };
@@ -490,8 +473,8 @@ fn run_edit(
 }
 
 fn run_list(start_path: &Path, writer: &dyn CliWriter) -> Result<()> {
-    let op = AdditionalPackageListOperation::new(project_provider());
-    let events = op.execute(start_path)?;
+    let loaded = load_project(start_path)?;
+    let events = AdditionalPackageListOperation::new().execute(&loaded)?;
     print_additional_package_events(&events, writer);
     Ok(())
 }
@@ -537,23 +520,26 @@ fn run_dependency_add(
         manifest_format,
         args.version_field_path,
     ) {
+        let loaded = load_project(start_path)?;
         execute_dependency_add(
+            &loaded,
             package,
             dependency,
             manifest_file,
             format,
             version_field_path,
-            start_path,
         )?
     } else if is_interactive() {
-        let provider = project_provider();
-        let project = provider.discover_project(start_path)?;
-        let (root_config, _) = provider.load_configs(&project)?;
-        let items = build_package_menu_items(project.packages(), root_config.additional_packages());
+        let loaded = load_project(start_path)?;
+        let root_config = loaded.root_config();
+        let items = build_package_menu_items(
+            loaded.project().packages(),
+            root_config.additional_packages(),
+        );
 
         let interaction = TerminalAdditionalPackageInteractionProvider::default();
 
-        let package = match interaction.select_package("Select the owner package", &items)? {
+        let package = match select_package("Select the owner package", &items)? {
             MenuSelection::Selected(name) => name,
             MenuSelection::Cancelled => return Ok(()),
         };
@@ -564,7 +550,7 @@ fn run_dependency_add(
             .find(|p| p.name() == &package)
             && let Ok(mut guard) = interaction.default_manifest_path.lock()
         {
-            *guard = Some(additional_pkg.manifest().file_path().to_path_buf());
+            *guard = Some(additional_pkg.manifest().file_path().clone());
         }
 
         let dep_items: Vec<PackageDependenciesSelectionMenuItem> = items
@@ -577,23 +563,22 @@ fn run_dependency_add(
             return Ok(());
         }
 
-        let dependency =
-            match interaction.select_package("Select the dependency to track", &dep_items)? {
-                MenuSelection::Selected(name) => name,
-                MenuSelection::Cancelled => return Ok(()),
-            };
+        let dependency = match select_package("Select the dependency to track", &dep_items)? {
+            MenuSelection::Selected(name) => name,
+            MenuSelection::Cancelled => return Ok(()),
+        };
 
         let manifest_file = interaction.prompt_manifest_file_path()?;
         let format = interaction.prompt_manifest_format()?;
         let version_field_path = interaction.prompt_manifest_version_field_path()?;
 
         execute_dependency_add(
+            &loaded,
             package,
             dependency,
             manifest_file,
             format,
             version_field_path,
-            start_path,
         )?
     } else if has_all_required {
         return Err(CliError::ManifestFormatRequired);
@@ -611,23 +596,25 @@ fn run_dependency_remove(
     writer: &dyn CliWriter,
 ) -> Result<()> {
     let events = if let (Some(package), Some(dependency)) = (args.package, args.dependency) {
-        execute_dependency_remove(package, dependency, start_path)?
+        let loaded = load_project(start_path)?;
+        execute_dependency_remove(&loaded, package, dependency)?
     } else if is_interactive() {
-        let provider = project_provider();
-        let project = provider.discover_project(start_path)?;
-        let (root_config, pkg_configs) = provider.load_configs(&project)?;
-        let items = build_package_menu_items(project.packages(), root_config.additional_packages());
+        let loaded = load_project(start_path)?;
+        let root_config = loaded.root_config();
+        let items = build_package_menu_items(
+            loaded.project().packages(),
+            root_config.additional_packages(),
+        );
 
-        let interaction = TerminalAdditionalPackageInteractionProvider::default();
-
-        let package = match interaction.select_package("Select package", &items)? {
+        let package = match select_package("Select package", &items)? {
             MenuSelection::Selected(name) => name,
             MenuSelection::Cancelled => return Ok(()),
         };
 
-        let crate_deps = pkg_configs
+        let crate_deps = loaded
+            .package_configs()
             .get(&package)
-            .map(|c| c.additional_package_dependencies())
+            .map(PackageChangesetConfig::additional_package_dependencies)
             .unwrap_or_default();
         let dep_items = build_registered_dependency_items(
             &package,
@@ -642,13 +629,12 @@ fn run_dependency_remove(
             return Ok(());
         }
 
-        let dependency =
-            match interaction.select_package("Select dependency to remove", &dep_items)? {
-                MenuSelection::Selected(name) => name,
-                MenuSelection::Cancelled => return Ok(()),
-            };
+        let dependency = match select_package("Select dependency to remove", &dep_items)? {
+            MenuSelection::Selected(name) => name,
+            MenuSelection::Cancelled => return Ok(()),
+        };
 
-        execute_dependency_remove(package, dependency, start_path)?
+        execute_dependency_remove(&loaded, package, dependency)?
     } else {
         return Err(CliError::IncompleteArgs);
     };
@@ -663,23 +649,21 @@ fn run_dependency_list(
     writer: &dyn CliWriter,
 ) -> Result<()> {
     let events = if let Some(package) = args.package {
-        let op = VersionTrackingDependencyListOperation::new(project_provider());
-        op.execute(start_path, &package)?
+        let loaded = load_project(start_path)?;
+        VersionTrackingDependencyListOperation::new().execute(&loaded, &package)?
     } else if is_interactive() {
-        let provider = project_provider();
-        let project = provider.discover_project(start_path)?;
-        let (root_config, _) = provider.load_configs(&project)?;
-        let items = build_package_menu_items(project.packages(), root_config.additional_packages());
+        let loaded = load_project(start_path)?;
+        let items = build_package_menu_items(
+            loaded.project().packages(),
+            loaded.root_config().additional_packages(),
+        );
 
-        let interaction = TerminalAdditionalPackageInteractionProvider::default();
-
-        let package = match interaction.select_package("Select package", &items)? {
+        let package = match select_package("Select package", &items)? {
             MenuSelection::Selected(name) => name,
             MenuSelection::Cancelled => return Ok(()),
         };
 
-        let op = VersionTrackingDependencyListOperation::new(provider);
-        op.execute(start_path, &package)?
+        VersionTrackingDependencyListOperation::new().execute(&loaded, &package)?
     } else {
         return Err(CliError::IncompleteArgs);
     };
@@ -689,12 +673,12 @@ fn run_dependency_list(
 }
 
 fn execute_dependency_add(
+    loaded: &LoadedProject,
     package: String,
     dependency: String,
     manifest_file: PathBuf,
     manifest_format: ManifestFormat,
     version_field_path: String,
-    start_path: &Path,
 ) -> Result<Vec<VersionTrackingDependencyEvent>> {
     let input = VersionTrackingDependencyAddInput::new(
         package,
@@ -703,18 +687,18 @@ fn execute_dependency_add(
         manifest_format,
         version_field_path,
     );
-    let op = VersionTrackingDependencyAddOperation::new(project_provider(), manifest_writer());
-    Ok(op.execute(start_path, input)?)
+    let op = VersionTrackingDependencyAddOperation::new(manifest_writer());
+    Ok(op.execute(loaded, input)?)
 }
 
 fn execute_dependency_remove(
+    loaded: &LoadedProject,
     package: String,
     dependency: String,
-    start_path: &Path,
 ) -> Result<Vec<VersionTrackingDependencyEvent>> {
     let input = VersionTrackingDependencyRemoveInput::new(package, dependency);
-    let op = VersionTrackingDependencyRemoveOperation::new(project_provider(), manifest_writer());
-    Ok(op.execute(start_path, input)?)
+    let op = VersionTrackingDependencyRemoveOperation::new(manifest_writer());
+    Ok(op.execute(loaded, input)?)
 }
 
 fn print_dependency_events(events: &[VersionTrackingDependencyEvent], writer: &dyn CliWriter) {
@@ -849,8 +833,29 @@ fn build_registered_dependency_items(
         .collect()
 }
 
-fn project_provider() -> FileSystemProjectProvider {
-    FileSystemProjectProvider::new()
+fn select_package(
+    prompt: &str,
+    items: &[PackageDependenciesSelectionMenuItem],
+) -> changeset_operations::Result<MenuSelection<String>> {
+    let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
+
+    let selection = Select::new()
+        .with_prompt(prompt)
+        .items(&labels)
+        .interact_opt()
+        .map_err(super::dialoguer_to_operation_error)?;
+
+    Ok(match selection {
+        Some(index) => MenuSelection::Selected(items[index].name.clone()),
+        None => MenuSelection::Cancelled,
+    })
+}
+
+fn load_project(start_path: &Path) -> Result<LoadedProject> {
+    Ok(LoadedProject::load(
+        &FileSystemProjectProvider::new(),
+        start_path,
+    )?)
 }
 
 fn manifest_writer() -> FileSystemManifestWriter {

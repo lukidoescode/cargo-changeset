@@ -136,7 +136,7 @@ impl From<NoneBumpBehaviorSelectionOption> for NoneBumpBehavior {
 pub(crate) enum TagFormatSelectionOption {
     #[strum(message = "version-only - Tags like v1.0.0")]
     VersionOnly,
-    #[strum(message = "crate-prefixed - Tags like crate-name@1.0.0")]
+    #[strum(message = "crate-prefixed - Tags like crate-name@v1.0.0 (always used for workspaces)")]
     CratePrefixed,
 }
 

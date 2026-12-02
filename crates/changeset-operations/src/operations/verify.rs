@@ -8,13 +8,13 @@ use changeset_project::{compile_influence_patterns, map_files_to_all_packages};
 use derive_builder::Builder;
 use gset::Getset;
 
-use crate::Result;
 use crate::traits::{
-    ChangesetReader, DependencyGraphProvider, GitDiffProvider, GitStatusProvider,
-    GitWorkdirDiffProvider, ProjectProvider,
+    AdditionalPackageDiscoverer, ChangesetReader, DependencyGraphProvider, GitDiffProvider,
+    GitStatusProvider, GitWorkdirDiffProvider,
 };
 use crate::verification::rules::{CoverageRule, DeletedChangesetsRule, NoneBumpDisallowedRule};
 use crate::verification::{VerificationContext, VerificationEngine, VerificationResult};
+use crate::{LoadedProject, Result};
 
 #[derive(Builder, Default, Getset)]
 #[builder(default)]
@@ -73,7 +73,7 @@ pub struct VerifyOperation<P, G, R> {
 
 impl<P, G, R> VerifyOperation<P, G, R>
 where
-    P: ProjectProvider + DependencyGraphProvider,
+    P: AdditionalPackageDiscoverer + DependencyGraphProvider,
     G: GitDiffProvider + GitWorkdirDiffProvider + GitStatusProvider,
     R: ChangesetReader,
 {
@@ -87,16 +87,16 @@ where
 
     /// # Errors
     ///
-    /// Returns an error if project discovery, git operations, or changeset reads fail.
-    pub fn execute(&self, start_path: &Path, input: &VerifyInput) -> Result<VerifyResult> {
-        let project = self.project_provider.discover_project(start_path)?;
-        let (root_config, package_configs) = self.project_provider.load_configs(&project)?;
+    /// Returns an error if additional packages or the dependency graph cannot be
+    /// resolved, version-tracking dependencies are invalid, or git operations or
+    /// changeset reads fail.
+    pub fn execute(&self, loaded: &LoadedProject, input: &VerifyInput) -> Result<VerifyResult> {
+        let project = loaded.project();
+        let root_config = loaded.root_config();
+        let package_configs = loaded.package_configs();
 
-        let additional_packages = super::discover_additional_packages_if_workspace(
-            &self.project_provider,
-            &project,
-            &root_config,
-        )?;
+        let additional_packages =
+            super::discover_additional_packages_if_workspace(&self.project_provider, loaded)?;
 
         let all_package_names: HashSet<String> = project
             .packages()
@@ -105,8 +105,8 @@ where
             .chain(additional_packages.iter().map(|p| p.name().clone()))
             .collect();
         changeset_project::validate_version_tracking_dependencies(
-            &root_config,
-            &package_configs,
+            root_config,
+            package_configs,
             &all_package_names,
         )?;
 
@@ -120,7 +120,7 @@ where
                 .collect()
         };
 
-        let collected = self.collect_changes(&project, root_config.changeset_dir(), input)?;
+        let collected = self.collect_changes(project, root_config.changeset_dir(), input)?;
         let is_dirty = collected.is_dirty;
         let changeset_files = collected.changeset_files;
         let deleted_changesets = collected.deleted_changesets;
@@ -135,16 +135,16 @@ where
 
         let mapping = has_code_changes.then(|| {
             map_files_to_all_packages(
-                &project,
+                project,
                 &changed_paths,
-                &root_config,
-                &package_configs,
+                root_config,
+                package_configs,
                 &additional_with_patterns,
             )
         });
 
         let (affected_packages, transitive_dependents) =
-            self.resolve_affected_packages(&project, mapping.as_ref(), input)?;
+            self.resolve_affected_packages(project, mapping.as_ref(), input)?;
 
         if affected_packages.is_empty() && !has_deleted_changesets {
             let (project_file_count, ignored_file_count) = mapping
@@ -168,7 +168,7 @@ where
         );
 
         let result =
-            self.run_verification(&context, input.allow_deleted_changesets(), &root_config)?;
+            self.run_verification(&context, input.allow_deleted_changesets(), root_config)?;
 
         let outcome = if result.is_success() {
             VerifyOutcome::Success(result)
@@ -347,6 +347,7 @@ mod tests {
     #[test]
     fn returns_no_changes_when_no_files_changed() {
         let project_provider = MockProjectProvider::single_package("my-crate", "1.0.0");
+        let loaded = project_provider.loaded_project();
         let git_provider = MockGitProvider::new();
         let changeset_reader = MockChangesetReader::new();
 
@@ -358,7 +359,7 @@ mod tests {
             .expect("all fields have defaults");
 
         let result = operation
-            .execute(Path::new("/any"), &input)
+            .execute(&loaded, &input)
             .expect("VerifyOperation failed when no files changed");
 
         assert!(matches!(result.outcome(), VerifyOutcome::NoChanges));
@@ -367,6 +368,7 @@ mod tests {
     #[test]
     fn returns_success_when_changeset_covers_affected_package() {
         let project_provider = MockProjectProvider::single_package("my-crate", "1.0.0");
+        let loaded = project_provider.loaded_project();
 
         let git_provider = MockGitProvider::new().with_changed_files(vec![
             FileChange::new(
@@ -388,12 +390,12 @@ mod tests {
             .expect("all fields have defaults");
 
         let result = operation
-            .execute(Path::new("/any"), &input)
+            .execute(&loaded, &input)
             .expect("VerifyOperation failed when changeset covers affected package");
 
         match result.outcome() {
             VerifyOutcome::Success(verification_result) => {
-                assert!(verification_result.uncovered_packages().is_empty());
+                assert_eq!(verification_result.uncovered_packages(), &[]);
                 assert!(verification_result.covered_packages().contains("my-crate"));
             }
             other => panic!("Expected VerifyOutcome::Success, got {other:?}"),
@@ -403,6 +405,7 @@ mod tests {
     #[test]
     fn returns_failed_when_package_not_covered() {
         let project_provider = MockProjectProvider::single_package("my-crate", "1.0.0");
+        let loaded = project_provider.loaded_project();
 
         let git_provider = MockGitProvider::new().with_changed_files(vec![FileChange::new(
             PathBuf::from("src/lib.rs"),
@@ -419,12 +422,12 @@ mod tests {
             .expect("all fields have defaults");
 
         let result = operation
-            .execute(Path::new("/any"), &input)
+            .execute(&loaded, &input)
             .expect("VerifyOperation failed unexpectedly when package not covered");
 
         match result.outcome() {
             VerifyOutcome::Failed(verification_result) => {
-                assert!(!verification_result.uncovered_packages().is_empty());
+                assert_ne!(verification_result.uncovered_packages(), &[]);
             }
             other => panic!("Expected VerifyOutcome::Failed, got {other:?}"),
         }
@@ -473,6 +476,7 @@ mod tests {
     #[test]
     fn returns_success_when_changeset_has_none_bump_type() {
         let project_provider = MockProjectProvider::single_package("my-crate", "1.0.0");
+        let loaded = project_provider.loaded_project();
 
         let git_provider = MockGitProvider::new().with_changed_files(vec![
             FileChange::new(
@@ -497,12 +501,12 @@ mod tests {
             .expect("all fields have defaults");
 
         let result = operation
-            .execute(Path::new("/any"), &input)
+            .execute(&loaded, &input)
             .expect("VerifyOperation failed when changeset has None bump type");
 
         match result.outcome() {
             VerifyOutcome::Success(verification_result) => {
-                assert!(verification_result.uncovered_packages().is_empty());
+                assert_eq!(verification_result.uncovered_packages(), &[]);
                 assert!(verification_result.covered_packages().contains("my-crate"));
             }
             other => panic!("Expected VerifyOutcome::Success, got {other:?}"),
@@ -522,6 +526,7 @@ mod tests {
         let project_provider =
             MockProjectProvider::workspace(vec![("core", "1.0.0"), ("app", "1.0.0")])
                 .with_dependency_edges(vec![("app", "core")]);
+        let loaded = project_provider.loaded_project();
 
         let git_provider = MockGitProvider::new().with_changed_files(vec![
             FileChange::new(
@@ -546,7 +551,7 @@ mod tests {
             .expect("all fields have defaults");
 
         let result = operation
-            .execute(Path::new("/any"), &input)
+            .execute(&loaded, &input)
             .expect("operation should not error");
 
         match result.outcome() {
@@ -568,6 +573,7 @@ mod tests {
         let project_provider =
             MockProjectProvider::workspace(vec![("core", "1.0.0"), ("app", "1.0.0")])
                 .with_dependency_edges(vec![("app", "core")]);
+        let loaded = project_provider.loaded_project();
 
         let git_provider = MockGitProvider::new().with_changed_files(vec![
             FileChange::new(
@@ -599,14 +605,14 @@ mod tests {
             .expect("all fields have defaults");
 
         let result = operation
-            .execute(Path::new("/any"), &input)
+            .execute(&loaded, &input)
             .expect("operation should not error");
 
         match result.outcome() {
             VerifyOutcome::Success(verification_result) => {
                 assert!(verification_result.covered_packages().contains("core"));
                 assert!(verification_result.covered_packages().contains("app"));
-                assert!(verification_result.uncovered_packages().is_empty());
+                assert_eq!(verification_result.uncovered_packages(), &[]);
             }
             other => panic!("Expected VerifyOutcome::Success, got {other:?}"),
         }
@@ -617,6 +623,7 @@ mod tests {
         let project_provider =
             MockProjectProvider::workspace(vec![("core", "1.0.0"), ("app", "1.0.0")])
                 .with_dependency_edges(vec![("app", "core")]);
+        let loaded = project_provider.loaded_project();
 
         let git_provider = MockGitProvider::new().with_changed_files(vec![
             FileChange::new(
@@ -642,13 +649,13 @@ mod tests {
             .expect("all fields have defaults");
 
         let result = operation
-            .execute(Path::new("/any"), &input)
+            .execute(&loaded, &input)
             .expect("operation should not error");
 
         match result.outcome() {
             VerifyOutcome::Success(verification_result) => {
                 assert!(verification_result.covered_packages().contains("core"));
-                assert!(verification_result.uncovered_packages().is_empty());
+                assert_eq!(verification_result.uncovered_packages(), &[]);
             }
             other => panic!("Expected VerifyOutcome::Success, got {other:?}"),
         }
@@ -657,6 +664,7 @@ mod tests {
     #[test]
     fn single_package_skips_dependency_computation() {
         let project_provider = MockProjectProvider::single_package("solo", "1.0.0");
+        let loaded = project_provider.loaded_project();
 
         let git_provider = MockGitProvider::new().with_changed_files(vec![
             FileChange::new(
@@ -678,13 +686,13 @@ mod tests {
             .expect("all fields have defaults");
 
         let result = operation
-            .execute(Path::new("/any"), &input)
+            .execute(&loaded, &input)
             .expect("operation should not error");
 
         match result.outcome() {
             VerifyOutcome::Success(verification_result) => {
                 assert!(verification_result.covered_packages().contains("solo"));
-                assert!(verification_result.uncovered_packages().is_empty());
+                assert_eq!(verification_result.uncovered_packages(), &[]);
             }
             other => panic!("Expected VerifyOutcome::Success, got {other:?}"),
         }
@@ -693,6 +701,7 @@ mod tests {
     #[test]
     fn dirty_tree_uses_uncommitted_changes() {
         let project_provider = MockProjectProvider::single_package("my-crate", "1.0.0");
+        let loaded = project_provider.loaded_project();
 
         let uncommitted = vec![
             FileChange::new(
@@ -718,7 +727,7 @@ mod tests {
             .expect("all fields have defaults");
 
         let result = operation
-            .execute(Path::new("/any"), &input)
+            .execute(&loaded, &input)
             .expect("operation should not error");
 
         assert!(result.is_dirty());
@@ -733,6 +742,7 @@ mod tests {
     #[test]
     fn clean_tree_uses_branch_diff() {
         let project_provider = MockProjectProvider::single_package("my-crate", "1.0.0");
+        let loaded = project_provider.loaded_project();
 
         let git_provider = MockGitProvider::new()
             .is_clean(true)
@@ -756,7 +766,7 @@ mod tests {
             .expect("all fields have defaults");
 
         let result = operation
-            .execute(Path::new("/any"), &input)
+            .execute(&loaded, &input)
             .expect("operation should not error");
 
         assert!(!result.is_dirty());
@@ -771,6 +781,7 @@ mod tests {
     #[test]
     fn dirty_tree_with_empty_uncommitted_changes_yields_no_changes() {
         let project_provider = MockProjectProvider::single_package("my-crate", "1.0.0");
+        let loaded = project_provider.loaded_project();
 
         let git_provider = MockGitProvider::new()
             .is_clean(false)
@@ -786,7 +797,7 @@ mod tests {
             .expect("all fields have defaults");
 
         let result = operation
-            .execute(Path::new("/any"), &input)
+            .execute(&loaded, &input)
             .expect("operation should not error");
 
         assert!(!result.is_dirty());
@@ -796,6 +807,7 @@ mod tests {
     #[test]
     fn dirty_tree_with_only_changeset_file_changes_reports_no_code_changes() {
         let project_provider = MockProjectProvider::single_package("my-crate", "1.0.0");
+        let loaded = project_provider.loaded_project();
 
         let git_provider = MockGitProvider::new()
             .is_clean(false)
@@ -814,7 +826,7 @@ mod tests {
             .expect("all fields have defaults");
 
         let result = operation
-            .execute(Path::new("/any"), &input)
+            .execute(&loaded, &input)
             .expect("operation should not error");
 
         assert!(result.is_dirty());
@@ -824,6 +836,7 @@ mod tests {
     #[test]
     fn is_working_tree_clean_error_propagates() {
         let project_provider = MockProjectProvider::single_package("my-crate", "1.0.0");
+        let loaded = project_provider.loaded_project();
 
         let git_provider = Arc::new(MockGitProvider::new());
         git_provider.set_fail_on_is_clean(true);
@@ -841,7 +854,7 @@ mod tests {
             .build()
             .expect("all fields have defaults");
 
-        let result = operation.execute(Path::new("/any"), &input);
+        let result = operation.execute(&loaded, &input);
 
         assert!(result.is_err());
     }
@@ -849,6 +862,7 @@ mod tests {
     #[test]
     fn dirty_tree_fails_when_package_not_covered() {
         let project_provider = MockProjectProvider::single_package("my-crate", "1.0.0");
+        let loaded = project_provider.loaded_project();
 
         let git_provider = MockGitProvider::new()
             .is_clean(false)
@@ -867,13 +881,13 @@ mod tests {
             .expect("all fields have defaults");
 
         let result = operation
-            .execute(Path::new("/any"), &input)
+            .execute(&loaded, &input)
             .expect("operation should not error");
 
         assert!(result.is_dirty());
         match result.outcome() {
             VerifyOutcome::Failed(verification_result) => {
-                assert!(!verification_result.uncovered_packages().is_empty());
+                assert_ne!(verification_result.uncovered_packages(), &[]);
             }
             other => panic!("Expected VerifyOutcome::Failed, got {other:?}"),
         }
@@ -884,6 +898,7 @@ mod tests {
         let project_provider =
             MockProjectProvider::workspace(vec![("core", "1.0.0"), ("app", "1.0.0")])
                 .with_dependency_edges(vec![("app", "core")]);
+        let loaded = project_provider.loaded_project();
 
         let git_provider = MockGitProvider::new()
             .is_clean(false)
@@ -910,7 +925,7 @@ mod tests {
             .expect("all fields have defaults");
 
         let result = operation
-            .execute(Path::new("/any"), &input)
+            .execute(&loaded, &input)
             .expect("operation should not error");
 
         assert!(result.is_dirty());
@@ -931,6 +946,7 @@ mod tests {
     #[test]
     fn ignore_dirty_skips_dirty_check() {
         let project_provider = MockProjectProvider::single_package("my-crate", "1.0.0");
+        let loaded = project_provider.loaded_project();
 
         let git_provider = Arc::new(
             MockGitProvider::new()
@@ -962,7 +978,7 @@ mod tests {
             .expect("all fields have defaults");
 
         let result = operation
-            .execute(Path::new("/any"), &input)
+            .execute(&loaded, &input)
             .expect("operation should not error");
 
         assert!(!result.is_dirty());
@@ -980,6 +996,7 @@ mod tests {
             RootChangesetConfig::default().with_none_bump_behavior(NoneBumpBehavior::Disallow);
         let project_provider =
             MockProjectProvider::single_package("my-crate", "1.0.0").with_root_config(root_config);
+        let loaded = project_provider.loaded_project();
 
         let git_provider = MockGitProvider::new().with_changed_files(vec![
             FileChange::new(
@@ -1004,7 +1021,7 @@ mod tests {
             .expect("all fields have defaults");
 
         let result = operation
-            .execute(Path::new("/any"), &input)
+            .execute(&loaded, &input)
             .expect("operation should not error");
 
         match result.outcome() {
@@ -1026,6 +1043,7 @@ mod tests {
             RootChangesetConfig::default().with_none_bump_behavior(NoneBumpBehavior::Allow);
         let project_provider =
             MockProjectProvider::single_package("my-crate", "1.0.0").with_root_config(root_config);
+        let loaded = project_provider.loaded_project();
 
         let git_provider = MockGitProvider::new().with_changed_files(vec![
             FileChange::new(
@@ -1050,12 +1068,15 @@ mod tests {
             .expect("all fields have defaults");
 
         let result = operation
-            .execute(Path::new("/any"), &input)
+            .execute(&loaded, &input)
             .expect("operation should not error");
 
         match result.outcome() {
             VerifyOutcome::Success(verification_result) => {
-                assert!(verification_result.none_bump_violations().is_empty());
+                assert_eq!(
+                    verification_result.none_bump_violations(),
+                    &Vec::<String>::new()
+                );
                 assert!(verification_result.covered_packages().contains("my-crate"));
             }
             other => panic!("Expected VerifyOutcome::Success, got {other:?}"),
@@ -1086,6 +1107,7 @@ mod tests {
         let project_provider = MockProjectProvider::workspace(vec![("my-crate", "1.0.0")])
             .with_root_config(root_config)
             .with_additional_packages(vec![helm_chart]);
+        let loaded = project_provider.loaded_project();
 
         let git_provider = MockGitProvider::new().with_changed_files(vec![FileChange::new(
             PathBuf::from("charts/values.yaml"),
@@ -1102,7 +1124,7 @@ mod tests {
             .expect("all fields have defaults");
 
         let result = operation
-            .execute(Path::new("/any"), &input)
+            .execute(&loaded, &input)
             .expect("operation should not error");
 
         match result.outcome() {
@@ -1127,6 +1149,7 @@ mod tests {
         let project_provider = MockProjectProvider::workspace(vec![("my-crate", "1.0.0")])
             .with_root_config(root_config)
             .with_additional_packages(vec![helm_chart]);
+        let loaded = project_provider.loaded_project();
 
         let git_provider = MockGitProvider::new().with_changed_files(vec![
             FileChange::new(
@@ -1148,7 +1171,7 @@ mod tests {
             .expect("all fields have defaults");
 
         let result = operation
-            .execute(Path::new("/any"), &input)
+            .execute(&loaded, &input)
             .expect("operation should not error");
 
         match result.outcome() {
@@ -1158,7 +1181,7 @@ mod tests {
                         .covered_packages()
                         .contains("helm-chart")
                 );
-                assert!(verification_result.uncovered_packages().is_empty());
+                assert_eq!(verification_result.uncovered_packages(), &[]);
             }
             other => panic!("Expected VerifyOutcome::Success, got {other:?}"),
         }
@@ -1172,6 +1195,7 @@ mod tests {
         let project_provider = MockProjectProvider::workspace(vec![("my-crate", "1.0.0")])
             .with_root_config(root_config)
             .with_additional_packages(vec![helm_chart]);
+        let loaded = project_provider.loaded_project();
 
         let git_provider = MockGitProvider::new().with_changed_files(vec![FileChange::new(
             PathBuf::from("docs/README.md"),
@@ -1188,7 +1212,7 @@ mod tests {
             .expect("all fields have defaults");
 
         let result = operation
-            .execute(Path::new("/any"), &input)
+            .execute(&loaded, &input)
             .expect("operation should not error");
 
         assert!(matches!(
@@ -1205,6 +1229,7 @@ mod tests {
         let project_provider = MockProjectProvider::workspace(vec![("core", "1.0.0")])
             .with_root_config(root_config)
             .with_additional_packages(vec![helm_chart]);
+        let loaded = project_provider.loaded_project();
 
         let git_provider = MockGitProvider::new().with_changed_files(vec![
             FileChange::new(
@@ -1237,7 +1262,7 @@ mod tests {
             .expect("all fields have defaults");
 
         let result = operation
-            .execute(Path::new("/any"), &input)
+            .execute(&loaded, &input)
             .expect("operation should not error");
 
         match result.outcome() {
@@ -1248,7 +1273,7 @@ mod tests {
                         .covered_packages()
                         .contains("helm-chart")
                 );
-                assert!(verification_result.uncovered_packages().is_empty());
+                assert_eq!(verification_result.uncovered_packages(), &[]);
             }
             other => panic!("Expected VerifyOutcome::Success, got {other:?}"),
         }
@@ -1264,6 +1289,7 @@ mod tests {
                 .with_dependency_edges(vec![("app", "core")])
                 .with_root_config(root_config)
                 .with_additional_packages(vec![helm_chart]);
+        let loaded = project_provider.loaded_project();
 
         let git_provider = MockGitProvider::new().with_changed_files(vec![
             FileChange::new(
@@ -1295,7 +1321,7 @@ mod tests {
             .expect("all fields have defaults");
 
         let result = operation
-            .execute(Path::new("/any"), &input)
+            .execute(&loaded, &input)
             .expect("operation should not error");
 
         match result.outcome() {
@@ -1322,6 +1348,7 @@ mod tests {
         let project_provider = MockProjectProvider::workspace(vec![("core", "1.0.0")])
             .with_root_config(root_config)
             .with_additional_packages(vec![helm_chart]);
+        let loaded = project_provider.loaded_project();
 
         let git_provider = MockGitProvider::new().with_changed_files(vec![
             FileChange::new(
@@ -1347,7 +1374,7 @@ mod tests {
             .expect("all fields have defaults");
 
         let result = operation
-            .execute(Path::new("/any"), &input)
+            .execute(&loaded, &input)
             .expect("operation should not error");
 
         match result.outcome() {
@@ -1377,6 +1404,7 @@ mod tests {
             .with_none_bump_behavior(NoneBumpBehavior::PromoteToPatch);
         let project_provider =
             MockProjectProvider::single_package("my-crate", "1.0.0").with_root_config(root_config);
+        let loaded = project_provider.loaded_project();
 
         let git_provider = MockGitProvider::new().with_changed_files(vec![
             FileChange::new(
@@ -1401,12 +1429,15 @@ mod tests {
             .expect("all fields have defaults");
 
         let result = operation
-            .execute(Path::new("/any"), &input)
+            .execute(&loaded, &input)
             .expect("operation should not error");
 
         match result.outcome() {
             VerifyOutcome::Success(verification_result) => {
-                assert!(verification_result.none_bump_violations().is_empty());
+                assert_eq!(
+                    verification_result.none_bump_violations(),
+                    &Vec::<String>::new()
+                );
                 assert!(verification_result.covered_packages().contains("my-crate"));
             }
             other => panic!("Expected VerifyOutcome::Success, got {other:?}"),
@@ -1417,6 +1448,7 @@ mod tests {
     fn single_package_never_calls_discover_additional_packages() {
         let project_provider = MockProjectProvider::single_package("my-crate", "1.0.0")
             .with_fail_on_discover_additional();
+        let loaded = project_provider.loaded_project();
 
         let git_provider = MockGitProvider::new();
         let changeset_reader = MockChangesetReader::new();
@@ -1429,7 +1461,7 @@ mod tests {
             .expect("all fields have defaults");
 
         let result = operation
-            .execute(Path::new("/any"), &input)
+            .execute(&loaded, &input)
             .expect("single-package should succeed without calling discover_additional_packages");
 
         assert!(matches!(result.outcome(), VerifyOutcome::NoChanges));

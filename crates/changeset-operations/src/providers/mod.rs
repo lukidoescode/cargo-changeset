@@ -1,5 +1,6 @@
 mod changelog;
 mod changeset_io;
+mod file_snapshot;
 mod git;
 mod manifest;
 mod project;

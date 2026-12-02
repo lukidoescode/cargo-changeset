@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 
-use changeset_changelog::{RepositoryInfo, VersionRelease};
+use changeset_changelog::VersionRelease;
 use changeset_core::{
     AdditionalPackageDeclaration, BumpType, ChangeCategory, Changeset, ManifestFormat, PackageInfo,
 };
@@ -14,20 +14,21 @@ use changeset_project::{
 };
 use semver::Version;
 
-use crate::Result;
+use crate::{FileContent, LoadedProject, Result};
 use changeset_core::VersionTrackingDependency;
 
 use crate::traits::{
-    AdditionalPackageConfigWriter, AdditionalPackageField, AdditionalPackageInteractionProvider,
-    BumpSelection, CategorySelection, ChangelogSettingsInput, ChangelogWriteResult,
-    ChangelogWriter, ChangesetReader, ChangesetWriter, DependencyGraphProvider, DescriptionInput,
-    ExternalManifestVersionReader, ExternalManifestVersionWriter, FilteringSettingsInput,
-    GitCommitProvider, GitDiffProvider, GitSettingsInput, GitStagingProvider, GitStatusProvider,
-    GitTagProvider, GitWorkdirDiffProvider, GraduationAction, GraduationInteractionProvider,
+    AdditionalPackageConfigWriter, AdditionalPackageDiscoverer, AdditionalPackageField,
+    AdditionalPackageInteractionProvider, BumpSelection, CategorySelection, ChangelogSettingsInput,
+    ChangelogWriteResult, ChangelogWriter, ChangesetDirectoryProvider, ChangesetReader,
+    ChangesetWriter, DependencyGraphProvider, DescriptionInput, ExternalManifestVersionReader,
+    ExternalManifestVersionWriter, FileSnapshotIO, FilteringSettingsInput, GitCommitProvider,
+    GitDiffProvider, GitSettingsInput, GitStagingProvider, GitStatusProvider, GitTagProvider,
+    GitWorkdirDiffProvider, GraduationAction, GraduationInteractionProvider,
     InheritedVersionChecker, InitInteractionProvider, InteractionProvider, LockfileUpdater,
     ManifestDependencyWriter, ManifestMetadataWriter, ManifestVersionWriter, MenuSelection,
     PackageSelection, PrereleaseAction, PrereleaseInteractionProvider, ProjectContext,
-    ProjectProvider, ReleaseStateIO, VersionSettingsInput, VersionTrackingDependencyWriter,
+    ProjectLoader, ReleaseStateIO, VersionSettingsInput, VersionTrackingDependencyWriter,
     WorkspaceVersionManager,
 };
 
@@ -51,7 +52,6 @@ macro_rules! impl_arc_delegation {
 
 pub struct MockProjectProvider {
     project: CargoProject,
-    changeset_dir: PathBuf,
     root_config: RootChangesetConfig,
     dependency_edges: Vec<(String, String)>,
     additional_packages: Vec<PackageInfo>,
@@ -61,28 +61,13 @@ pub struct MockProjectProvider {
 impl MockProjectProvider {
     #[must_use]
     pub fn new(project: CargoProject) -> Self {
-        let changeset_dir = project.root().join(".changeset");
         Self {
             project,
-            changeset_dir,
             root_config: RootChangesetConfig::default(),
             dependency_edges: Vec::new(),
             additional_packages: Vec::new(),
             fail_on_discover_additional: false,
         }
-    }
-
-    #[must_use]
-    pub fn with_changeset_dir(mut self, dir: PathBuf) -> Self {
-        if let Some(parent) = dir.parent() {
-            self.project = CargoProject::new(
-                parent.to_path_buf(),
-                self.project.kind().clone(),
-                self.project.packages().to_vec(),
-            );
-        }
-        self.changeset_dir = dir;
-        self
     }
 
     #[must_use]
@@ -160,9 +145,18 @@ impl MockProjectProvider {
         let project = CargoProject::new(root, ProjectKind::VirtualWorkspace, pkg_infos);
         Self::new(project)
     }
+
+    #[must_use]
+    pub fn loaded_project(&self) -> LoadedProject {
+        LoadedProject::new(
+            self.project.clone(),
+            self.root_config.clone(),
+            HashMap::new(),
+        )
+    }
 }
 
-impl ProjectProvider for MockProjectProvider {
+impl ProjectLoader for MockProjectProvider {
     fn discover_project(&self, _start_path: &Path) -> Result<CargoProject> {
         Ok(self.project.clone())
     }
@@ -173,15 +167,19 @@ impl ProjectProvider for MockProjectProvider {
     ) -> Result<(RootChangesetConfig, HashMap<String, PackageChangesetConfig>)> {
         Ok((self.root_config.clone(), HashMap::new()))
     }
+}
 
+impl ChangesetDirectoryProvider for MockProjectProvider {
     fn ensure_changeset_dir(
         &self,
-        _project: &CargoProject,
-        _config: &RootChangesetConfig,
+        project: &CargoProject,
+        config: &RootChangesetConfig,
     ) -> Result<PathBuf> {
-        Ok(self.changeset_dir.clone())
+        Ok(project.root().join(config.changeset_dir()))
     }
+}
 
+impl AdditionalPackageDiscoverer for MockProjectProvider {
     fn discover_additional_packages(
         &self,
         _project_root: &Path,
@@ -326,14 +324,6 @@ impl ChangesetWriter for MockChangesetReader {
         Ok(PathBuf::from("mock-changeset.md"))
     }
 
-    fn restore_changeset(&self, path: &Path, changeset: &Changeset) -> Result<()> {
-        self.changesets
-            .lock()
-            .expect("lock poisoned")
-            .insert(path.to_path_buf(), changeset.clone());
-        Ok(())
-    }
-
     fn filename_exists(&self, _changeset_dir: &Path, _filename: &str) -> bool {
         false
     }
@@ -362,17 +352,29 @@ impl ChangesetWriter for MockChangesetReader {
         }
         Ok(())
     }
+}
 
-    fn restore_consumed_for_prerelease(
-        &self,
-        _changeset_dir: &Path,
-        paths: &[&Path],
-        version: &str,
-    ) -> Result<()> {
+impl FileSnapshotIO for MockChangesetReader {
+    fn snapshot_file(&self, path: &Path) -> Result<FileContent> {
+        let changesets = self.changesets.lock().expect("lock poisoned");
+        match changesets.get(path) {
+            Some(changeset) => Ok(FileContent::Present(
+                changeset_parse::serialize_changeset(changeset)?.into_bytes(),
+            )),
+            None => Ok(FileContent::Absent),
+        }
+    }
+
+    fn restore_file(&self, path: &Path, content: &FileContent) -> Result<()> {
         let mut changesets = self.changesets.lock().expect("lock poisoned");
-        for path in paths {
-            if let Some(changeset) = changesets.get_mut(*path) {
-                changeset.set_consumed_for_prerelease(Some(version.to_owned()));
+        match content {
+            FileContent::Present(bytes) => {
+                let text = String::from_utf8_lossy(bytes);
+                let changeset = changeset_parse::parse_changeset(&text)?;
+                changesets.insert(path.to_path_buf(), changeset);
+            }
+            FileContent::Absent => {
+                changesets.remove(path);
             }
         }
         Ok(())
@@ -390,11 +392,16 @@ impl_arc_delegation! {
 impl_arc_delegation! {
     impl ChangesetWriter for Arc<MockChangesetReader> {
         fn write_changeset(&self, changeset_dir: &Path, changeset: &Changeset) -> Result<PathBuf>;
-        fn restore_changeset(&self, path: &Path, changeset: &Changeset) -> Result<()>;
         fn filename_exists(&self, changeset_dir: &Path, filename: &str) -> bool;
         fn mark_consumed_for_prerelease(&self, changeset_dir: &Path, paths: &[&Path], version: &Version) -> Result<()>;
         fn clear_consumed_for_prerelease(&self, changeset_dir: &Path, paths: &[&Path]) -> Result<()>;
-        fn restore_consumed_for_prerelease(&self, changeset_dir: &Path, paths: &[&Path], version: &str) -> Result<()>;
+    }
+}
+
+impl_arc_delegation! {
+    impl FileSnapshotIO for Arc<MockChangesetReader> {
+        fn snapshot_file(&self, path: &Path) -> Result<FileContent>;
+        fn restore_file(&self, path: &Path, content: &FileContent) -> Result<()>;
     }
 }
 
@@ -439,14 +446,6 @@ impl ChangesetWriter for MockChangesetWriter {
         Ok(changeset_dir.join(&self.filename))
     }
 
-    fn restore_changeset(&self, path: &Path, changeset: &Changeset) -> Result<()> {
-        self.written
-            .lock()
-            .expect("lock poisoned")
-            .push((path.to_path_buf(), changeset.clone()));
-        Ok(())
-    }
-
     fn filename_exists(&self, _changeset_dir: &Path, _filename: &str) -> bool {
         false
     }
@@ -461,15 +460,6 @@ impl ChangesetWriter for MockChangesetWriter {
     }
 
     fn clear_consumed_for_prerelease(&self, _changeset_dir: &Path, _paths: &[&Path]) -> Result<()> {
-        Ok(())
-    }
-
-    fn restore_consumed_for_prerelease(
-        &self,
-        _changeset_dir: &Path,
-        _paths: &[&Path],
-        _version: &str,
-    ) -> Result<()> {
         Ok(())
     }
 }
@@ -914,10 +904,11 @@ struct MockManifestState {
     dependency_update_returns_true: bool,
     removed_workspace_version: bool,
     workspace_version: Option<Version>,
+    file_contents: HashMap<PathBuf, Vec<u8>>,
+    restored_files: Vec<(PathBuf, FileContent)>,
+    write_version_failures: HashSet<PathBuf>,
+    restore_file_failures: HashSet<PathBuf>,
     written_metadata: Vec<(PathBuf, MetadataSection, InitConfig)>,
-    lockfile_content: Option<Vec<u8>>,
-    lockfile_restored: Option<Vec<u8>>,
-    lockfile_removed: bool,
     external_written_versions: Vec<ExternalVersionWrite>,
     external_version_to_read: HashMap<(PathBuf, ManifestFormat, String), String>,
     restore_calls: Vec<ExternalVersionRestore>,
@@ -938,10 +929,11 @@ impl MockManifestWriter {
                 dependency_update_returns_true: false,
                 removed_workspace_version: false,
                 workspace_version: None,
+                file_contents: HashMap::new(),
+                restored_files: Vec::new(),
+                write_version_failures: HashSet::new(),
+                restore_file_failures: HashSet::new(),
                 written_metadata: Vec::new(),
-                lockfile_content: None,
-                lockfile_restored: None,
-                lockfile_removed: false,
                 external_written_versions: Vec::new(),
                 external_version_to_read: HashMap::new(),
                 restore_calls: Vec::new(),
@@ -1023,32 +1015,51 @@ impl MockManifestWriter {
     }
 
     #[must_use]
+    pub fn with_file_content(self, path: PathBuf, content: Vec<u8>) -> Self {
+        self.state
+            .lock()
+            .expect("lock poisoned")
+            .file_contents
+            .insert(path, content);
+        self
+    }
+
+    #[must_use]
+    pub fn with_write_version_failure(self, path: PathBuf) -> Self {
+        self.state
+            .lock()
+            .expect("lock poisoned")
+            .write_version_failures
+            .insert(path);
+        self
+    }
+
+    #[must_use]
+    pub fn with_restore_file_failure(self, path: PathBuf) -> Self {
+        self.state
+            .lock()
+            .expect("lock poisoned")
+            .restore_file_failures
+            .insert(path);
+        self
+    }
+
+    #[must_use]
+    pub fn restored_files(&self) -> Vec<(PathBuf, FileContent)> {
+        self.state
+            .lock()
+            .expect("lock poisoned")
+            .restored_files
+            .clone()
+    }
+
+    #[must_use]
     pub fn written_metadata(&self) -> Vec<(PathBuf, MetadataSection, InitConfig)> {
         self.state
             .lock()
             .expect("lock poisoned")
             .written_metadata
             .clone()
-    }
-
-    #[must_use]
-    pub fn with_lockfile_content(self, content: Vec<u8>) -> Self {
-        self.state.lock().expect("lock poisoned").lockfile_content = Some(content);
-        self
-    }
-
-    #[must_use]
-    pub fn lockfile_restored(&self) -> Option<Vec<u8>> {
-        self.state
-            .lock()
-            .expect("lock poisoned")
-            .lockfile_restored
-            .clone()
-    }
-
-    #[must_use]
-    pub fn lockfile_removed(&self) -> bool {
-        self.state.lock().expect("lock poisoned").lockfile_removed
     }
 
     #[must_use]
@@ -1084,9 +1095,13 @@ impl InheritedVersionChecker for MockManifestWriter {
 
 impl ManifestVersionWriter for MockManifestWriter {
     fn write_version(&self, manifest_path: &Path, new_version: &Version) -> Result<()> {
-        self.state
-            .lock()
-            .expect("lock poisoned")
+        let mut state = self.state.lock().expect("lock poisoned");
+        if state.write_version_failures.contains(manifest_path) {
+            return Err(crate::OperationError::Io(std::io::Error::other(
+                "mock write version failure",
+            )));
+        }
+        state
             .written_versions
             .push((manifest_path.to_path_buf(), new_version.clone()));
         Ok(())
@@ -1118,15 +1133,6 @@ impl ManifestDependencyWriter for MockManifestWriter {
 }
 
 impl WorkspaceVersionManager for MockManifestWriter {
-    fn read_workspace_version(&self, _manifest_path: &Path) -> Result<Option<Version>> {
-        Ok(self
-            .state
-            .lock()
-            .expect("lock poisoned")
-            .workspace_version
-            .clone())
-    }
-
     fn remove_workspace_version(&self, _manifest_path: &Path) -> Result<()> {
         let mut state = self.state.lock().expect("lock poisoned");
         state.removed_workspace_version = true;
@@ -1142,27 +1148,34 @@ impl WorkspaceVersionManager for MockManifestWriter {
     }
 }
 
-impl LockfileUpdater for MockManifestWriter {
-    fn update_lockfile(&self, _project_root: &Path) -> Result<()> {
-        Ok(())
-    }
-
-    fn read_lockfile(&self, _project_root: &Path) -> Result<Option<Vec<u8>>> {
+impl FileSnapshotIO for MockManifestWriter {
+    fn snapshot_file(&self, path: &Path) -> Result<FileContent> {
         Ok(self
             .state
             .lock()
             .expect("lock poisoned")
-            .lockfile_content
-            .clone())
+            .file_contents
+            .get(path)
+            .cloned()
+            .map_or(FileContent::Absent, FileContent::Present))
     }
 
-    fn restore_lockfile(&self, _project_root: &Path, content: &[u8]) -> Result<()> {
-        self.state.lock().expect("lock poisoned").lockfile_restored = Some(content.to_vec());
+    fn restore_file(&self, path: &Path, content: &FileContent) -> Result<()> {
+        let mut state = self.state.lock().expect("lock poisoned");
+        if state.restore_file_failures.contains(path) {
+            return Err(crate::OperationError::Io(std::io::Error::other(
+                "mock restore file failure",
+            )));
+        }
+        state
+            .restored_files
+            .push((path.to_path_buf(), content.clone()));
         Ok(())
     }
+}
 
-    fn remove_lockfile(&self, _project_root: &Path) -> Result<()> {
-        self.state.lock().expect("lock poisoned").lockfile_removed = true;
+impl LockfileUpdater for MockManifestWriter {
+    fn update_lockfile(&self, _project_root: &Path) -> Result<()> {
         Ok(())
     }
 }
@@ -1279,18 +1292,21 @@ impl_arc_delegation! {
 
 impl_arc_delegation! {
     impl WorkspaceVersionManager for Arc<MockManifestWriter> {
-        fn read_workspace_version(&self, manifest_path: &Path) -> Result<Option<Version>>;
         fn remove_workspace_version(&self, manifest_path: &Path) -> Result<()>;
         fn write_workspace_version(&self, manifest_path: &Path, version: &Version) -> Result<()>;
     }
 }
 
 impl_arc_delegation! {
+    impl FileSnapshotIO for Arc<MockManifestWriter> {
+        fn snapshot_file(&self, path: &Path) -> Result<FileContent>;
+        fn restore_file(&self, path: &Path, content: &FileContent) -> Result<()>;
+    }
+}
+
+impl_arc_delegation! {
     impl LockfileUpdater for Arc<MockManifestWriter> {
         fn update_lockfile(&self, project_root: &Path) -> Result<()>;
-        fn read_lockfile(&self, project_root: &Path) -> Result<Option<Vec<u8>>>;
-        fn restore_lockfile(&self, project_root: &Path, content: &[u8]) -> Result<()>;
-        fn remove_lockfile(&self, project_root: &Path) -> Result<()>;
     }
 }
 
@@ -1363,6 +1379,7 @@ impl_arc_delegation! {
 
 pub struct MockChangelogWriter {
     written: Mutex<Vec<(PathBuf, VersionRelease)>>,
+    comparison_urls: Mutex<Vec<Option<String>>>,
     existing_changelogs: HashSet<PathBuf>,
 }
 
@@ -1371,6 +1388,7 @@ impl MockChangelogWriter {
     pub fn new() -> Self {
         Self {
             written: Mutex::new(Vec::new()),
+            comparison_urls: Mutex::new(Vec::new()),
             existing_changelogs: HashSet::new(),
         }
     }
@@ -1385,6 +1403,11 @@ impl MockChangelogWriter {
     pub fn written_releases(&self) -> Vec<(PathBuf, VersionRelease)> {
         self.written.lock().expect("lock poisoned").clone()
     }
+
+    #[must_use]
+    pub fn written_comparison_urls(&self) -> Vec<Option<String>> {
+        self.comparison_urls.lock().expect("lock poisoned").clone()
+    }
 }
 
 impl Default for MockChangelogWriter {
@@ -1397,6 +1420,9 @@ impl Clone for MockChangelogWriter {
     fn clone(&self) -> Self {
         Self {
             written: Mutex::new(self.written.lock().expect("lock poisoned").clone()),
+            comparison_urls: Mutex::new(
+                self.comparison_urls.lock().expect("lock poisoned").clone(),
+            ),
             existing_changelogs: self.existing_changelogs.clone(),
         }
     }
@@ -1407,8 +1433,7 @@ impl ChangelogWriter for MockChangelogWriter {
         &self,
         changelog_path: &Path,
         release: &VersionRelease,
-        _repo_info: Option<&RepositoryInfo>,
-        _previous_version: Option<&str>,
+        comparison_url: Option<&str>,
     ) -> Result<ChangelogWriteResult> {
         let created = !self.existing_changelogs.contains(changelog_path);
 
@@ -1416,6 +1441,10 @@ impl ChangelogWriter for MockChangelogWriter {
             .lock()
             .expect("lock poisoned")
             .push((changelog_path.to_path_buf(), release.clone()));
+        self.comparison_urls
+            .lock()
+            .expect("lock poisoned")
+            .push(comparison_url.map(str::to_string));
 
         Ok(ChangelogWriteResult::new(
             changelog_path.to_path_buf(),
@@ -1438,7 +1467,7 @@ impl ChangelogWriter for MockChangelogWriter {
 
 impl_arc_delegation! {
     impl ChangelogWriter for Arc<MockChangelogWriter> {
-        fn write_release(&self, changelog_path: &Path, release: &VersionRelease, repo_info: Option<&RepositoryInfo>, previous_version: Option<&str>) -> Result<ChangelogWriteResult>;
+        fn write_release(&self, changelog_path: &Path, release: &VersionRelease, comparison_url: Option<&str>) -> Result<ChangelogWriteResult>;
         fn changelog_exists(&self, path: &Path) -> bool;
         fn restore_changelog(&self, path: &Path, content: &str) -> Result<()>;
         fn delete_changelog(&self, path: &Path) -> Result<()>;
@@ -2150,7 +2179,7 @@ mod tests {
         let listed = reader
             .list_changesets(&changeset_dir)
             .expect("list_changesets should succeed");
-        assert!(listed.is_empty());
+        assert_eq!(listed, Vec::<PathBuf>::new());
 
         let consumed = reader
             .list_consumed_changesets(&changeset_dir)
@@ -2184,7 +2213,7 @@ mod tests {
         let consumed = reader
             .list_consumed_changesets(&changeset_dir)
             .expect("list_consumed_changesets should succeed");
-        assert!(consumed.is_empty());
+        assert_eq!(consumed, Vec::<PathBuf>::new());
 
         let listed = reader
             .list_changesets(&changeset_dir)

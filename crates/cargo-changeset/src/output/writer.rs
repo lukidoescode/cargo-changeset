@@ -107,11 +107,9 @@ pub(crate) mod test_support {
             for entry in entries.iter() {
                 match entry {
                     OutputEntry::Blank => output.push('\n'),
-                    OutputEntry::Message { text, .. } => {
-                        output.push_str(text);
-                        output.push('\n');
-                    }
-                    OutputEntry::Heading(text) | OutputEntry::Line(text) => {
+                    OutputEntry::Message { text, .. }
+                    | OutputEntry::Heading(text)
+                    | OutputEntry::Line(text) => {
                         output.push_str(text);
                         output.push('\n');
                     }
@@ -290,7 +288,7 @@ mod tests {
         let writer = BufferCliWriter::new();
         writer.warn_stderr("warning!");
 
-        assert!(writer.stdout_entries().is_empty());
+        assert_eq!(writer.stdout_entries(), []);
         assert_eq!(writer.stderr_entries(), vec!["warning!".to_string()]);
     }
 
@@ -299,7 +297,7 @@ mod tests {
         let writer = BufferCliWriter::new();
         writer.raw_stderr("partial error");
 
-        assert!(writer.stdout_entries().is_empty());
+        assert_eq!(writer.stdout_entries(), []);
         assert_eq!(writer.stderr_entries(), vec!["partial error".to_string()]);
     }
 

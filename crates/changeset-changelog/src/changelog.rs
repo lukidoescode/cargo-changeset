@@ -2,7 +2,6 @@ use std::path::Path;
 
 use crate::entry::VersionRelease;
 use crate::error::ChangelogError;
-use crate::forge::RepositoryInfo;
 use crate::format::{format_version_release, new_changelog};
 
 const HEADER_END_MARKER: &str = "and this project adheres to [Semantic Versioning]";
@@ -52,12 +51,9 @@ impl Changelog {
         &self.content
     }
 
-    pub fn add_release(
-        &mut self,
-        release: &VersionRelease,
-        repo_info: Option<&RepositoryInfo>,
-        previous_version: Option<&str>,
-    ) {
+    /// Inserts `release` above the existing releases and, when `comparison_url` is given,
+    /// appends a `[<version>]: <comparison_url>` link reference unless the same line exists.
+    pub fn add_release(&mut self, release: &VersionRelease, comparison_url: Option<&str>) {
         let formatted = format_version_release(release);
 
         let insertion_point = self.find_insertion_point();
@@ -82,19 +78,15 @@ impl Changelog {
             new_content.push_str(rest);
         }
 
-        if let Some(repo) = repo_info {
-            let base_tag = previous_version.map_or("HEAD".to_string(), |v| format!("v{v}"));
-            let target_tag = format!("v{}", release.version());
-            if let Some(comparison_url) = repo.comparison_url(&base_tag, &target_tag) {
-                let link_line = format!("[{}]: {}", release.version(), comparison_url);
-                if !new_content.contains(&link_line) {
-                    if !new_content.ends_with('\n') {
-                        new_content.push('\n');
-                    }
-                    new_content.push('\n');
-                    new_content.push_str(&link_line);
+        if let Some(comparison_url) = comparison_url {
+            let link_line = format!("[{}]: {}", release.version(), comparison_url);
+            if !new_content.contains(&link_line) {
+                if !new_content.ends_with('\n') {
                     new_content.push('\n');
                 }
+                new_content.push('\n');
+                new_content.push_str(&link_line);
+                new_content.push('\n');
             }
         }
 
@@ -163,7 +155,7 @@ mod tests {
             entries,
         );
 
-        changelog.add_release(&release, None, None);
+        changelog.add_release(&release, None);
 
         assert!(changelog.content().contains("## [1.0.0] - 2025-01-15"));
         assert!(changelog.content().contains("### Added"));
@@ -181,16 +173,48 @@ mod tests {
             entries,
         );
 
-        let repo_info =
-            RepositoryInfo::from_url("https://github.com/owner/repo").expect("valid url");
-
-        changelog.add_release(&release, Some(&repo_info), Some("1.0.0"));
-
-        assert!(
-            changelog
-                .content()
-                .contains("[1.1.0]: https://github.com/owner/repo/compare/v1.0.0...v1.1.0")
+        changelog.add_release(
+            &release,
+            Some("https://github.com/owner/repo/compare/my-crate@v1.0.0...my-crate@v1.1.0"),
         );
+
+        assert!(changelog.content().contains(
+            "[1.1.0]: https://github.com/owner/repo/compare/my-crate@v1.0.0...my-crate@v1.1.0"
+        ));
+    }
+
+    #[test]
+    fn add_release_without_comparison_url_adds_no_link_line() {
+        let mut changelog = Changelog::new();
+        let release = VersionRelease::new(
+            Version::new(1, 1, 0),
+            NaiveDate::from_ymd_opt(2025, 2, 1).expect("valid date"),
+            vec![ChangelogEntry::new(ChangeCategory::Fixed, "Bug fix")],
+        );
+
+        changelog.add_release(&release, None);
+
+        assert!(!changelog.content().contains("[1.1.0]:"));
+    }
+
+    #[test]
+    fn add_release_does_not_duplicate_existing_link_line() {
+        let link_line = "[1.1.0]: https://github.com/owner/repo/compare/v1.0.0...v1.1.0";
+        let mut changelog = Changelog {
+            content: format!("{}\n{link_line}\n", new_changelog()),
+        };
+        let release = VersionRelease::new(
+            Version::new(1, 1, 0),
+            NaiveDate::from_ymd_opt(2025, 2, 1).expect("valid date"),
+            vec![ChangelogEntry::new(ChangeCategory::Fixed, "Bug fix")],
+        );
+
+        changelog.add_release(
+            &release,
+            Some("https://github.com/owner/repo/compare/v1.0.0...v1.1.0"),
+        );
+
+        assert_eq!(changelog.content().matches(link_line).count(), 1);
     }
 
     #[test]
@@ -209,8 +233,8 @@ mod tests {
             vec![ChangelogEntry::new(ChangeCategory::Fixed, "Bug fix")],
         );
 
-        changelog.add_release(&release1, None, None);
-        changelog.add_release(&release2, None, Some("1.0.0"));
+        changelog.add_release(&release1, None);
+        changelog.add_release(&release2, None);
 
         let v110_pos = changelog
             .content()
@@ -237,7 +261,7 @@ mod tests {
             vec![ChangelogEntry::new(ChangeCategory::Added, "Feature")],
         );
 
-        changelog.add_release(&release, None, None);
+        changelog.add_release(&release, None);
 
         let header_pos = changelog
             .content()

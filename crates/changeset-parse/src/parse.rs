@@ -23,6 +23,14 @@ struct FrontMatter {
     releases: IndexMap<String, BumpType>,
 }
 
+/// Parses a changeset file consisting of YAML front matter followed by a markdown summary.
+///
+/// # Errors
+///
+/// Returns [`FormatError::Validation`] if the input exceeds the maximum size or
+/// declares no releases, [`FormatError::FrontMatter`] if the front matter
+/// delimiters are missing or the front matter is empty, and
+/// [`FormatError::Yaml`] if the front matter is not valid YAML for a changeset.
 #[must_use = "parsing result should be handled"]
 pub fn parse_changeset(content: &str) -> Result<Changeset, FormatError> {
     if content.len() > MAX_INPUT_SIZE {
@@ -168,7 +176,7 @@ It contains multiple paragraphs and describes the change in detail.
 "#;
 
         let changeset = parse_changeset(content).expect("should parse");
-        assert!(changeset.summary().is_empty());
+        assert_eq!(changeset.summary(), "");
     }
 
     #[test]
@@ -239,7 +247,7 @@ Summary with --- inside text should not break parsing.
         let content = "---\n\"my-crate\": patch\n---\n   \n\t\n   \n";
 
         let changeset = parse_changeset(content).expect("should parse");
-        assert!(changeset.summary().is_empty());
+        assert_eq!(changeset.summary(), "");
     }
 
     #[test]
@@ -267,10 +275,10 @@ Some summary without closing delimiter.
 
     #[test]
     fn error_empty_front_matter() {
-        let content = r#"---
+        let content = r"---
 ---
 Some summary.
-"#;
+";
 
         let err = parse_changeset(content).expect_err("should fail");
         assert!(err.to_string().contains("empty"));
@@ -290,11 +298,11 @@ Some summary.
 
     #[test]
     fn error_empty_releases() {
-        let content = r#"---
+        let content = r"---
 {}
 ---
 Some summary.
-"#;
+";
 
         let err = parse_changeset(content).expect_err("should fail");
         assert!(err.to_string().contains("at least one release"));
@@ -553,7 +561,7 @@ Internal refactoring only.
 
         let changeset = parse_changeset(content).expect("should parse");
         assert_eq!(changeset.releases()[0].bump_type(), BumpType::None);
-        assert!(changeset.summary().is_empty());
+        assert_eq!(changeset.summary(), "");
     }
 
     #[test]

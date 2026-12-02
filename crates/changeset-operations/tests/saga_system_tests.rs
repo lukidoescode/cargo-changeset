@@ -8,12 +8,14 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
-use changeset_operations::OperationError;
-use changeset_operations::operations::{ReleaseInputBuilder, ReleaseOperation, ReleaseOutcome};
+use changeset_operations::operations::{
+    ReleaseInput, ReleaseInputBuilder, ReleaseOperation, ReleaseOutcome,
+};
 use changeset_operations::providers::{
     FileSystemChangelogWriter, FileSystemChangesetIO, FileSystemManifestWriter,
     FileSystemProjectProvider, FileSystemReleaseStateIO, Git2Provider,
 };
+use changeset_operations::{LoadedProject, OperationError};
 use tempfile::TempDir;
 
 fn create_single_package_project() -> TempDir {
@@ -80,6 +82,57 @@ edition = "2021"
     dir
 }
 
+fn create_workspace_with_inheriting_root_package() -> TempDir {
+    let dir = TempDir::new().expect("create temp dir");
+
+    fs::write(
+        dir.path().join("Cargo.toml"),
+        r#"[workspace]
+members = ["crates/*"]
+resolver = "2"
+
+[workspace.package]
+version = "1.0.0"
+edition = "2021"
+
+[package]
+name = "root-crate"
+version.workspace = true
+edition.workspace = true
+"#,
+    )
+    .expect("write root Cargo.toml");
+    fs::create_dir_all(dir.path().join("src")).expect("create root src dir");
+    fs::write(dir.path().join("src/lib.rs"), "").expect("write lib.rs");
+
+    let crate_dir = dir.path().join("crates/crate-a");
+    fs::create_dir_all(crate_dir.join("src")).expect("create crate-a dir");
+    fs::write(
+        crate_dir.join("Cargo.toml"),
+        "[package]\nname = \"crate-a\"\nversion = { workspace = true }\nedition.workspace = true\n",
+    )
+    .expect("write crate-a Cargo.toml");
+    fs::write(crate_dir.join("src/lib.rs"), "").expect("write lib.rs");
+
+    fs::create_dir_all(dir.path().join(".changeset/changesets"))
+        .expect("create .changeset/changesets dir");
+
+    dir
+}
+
+fn generate_lockfile(dir: &TempDir) {
+    let output = Command::new("cargo")
+        .args(["generate-lockfile"])
+        .current_dir(dir.path())
+        .output()
+        .expect("cargo generate-lockfile");
+    assert!(
+        output.status.success(),
+        "cargo generate-lockfile failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
 fn init_git_repo(dir: &TempDir) {
     Command::new("git")
         .args(["init"])
@@ -138,6 +191,25 @@ fn create_tag(dir: &TempDir, tag_name: &str) {
         .expect("git tag");
 }
 
+fn add_git_remote(dir: &TempDir, name: &str, url: &str) {
+    let output = Command::new("git")
+        .args(["remote", "add", name, url])
+        .current_dir(dir.path())
+        .output()
+        .expect("git remote add");
+    assert!(
+        output.status.success(),
+        "git remote add failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn append_to_manifest(path: &Path, content: &str) {
+    let mut manifest = fs::read_to_string(path).expect("read manifest");
+    manifest.push_str(content);
+    fs::write(path, manifest).expect("write manifest");
+}
+
 fn git_log_count(dir: &TempDir) -> usize {
     let output = Command::new("git")
         .args(["rev-list", "--count", "HEAD"])
@@ -190,7 +262,22 @@ fn run_release_with_git(
     no_tags: bool,
     keep_changesets: bool,
 ) -> Result<ReleaseOutcome, OperationError> {
+    let input = ReleaseInputBuilder::default()
+        .no_commit(no_commit)
+        .no_tags(no_tags)
+        .keep_changesets(keep_changesets)
+        .build()
+        .expect("all fields have defaults");
+
+    run_release_with_input(dir, &input)
+}
+
+fn run_release_with_input(
+    dir: &TempDir,
+    input: &ReleaseInput,
+) -> Result<ReleaseOutcome, OperationError> {
     let project_provider = FileSystemProjectProvider::new();
+    let loaded = LoadedProject::load(&project_provider, dir.path())?;
     let changeset_reader = FileSystemChangesetIO::new(dir.path());
     let manifest_writer = FileSystemManifestWriter::new();
     let changelog_writer = FileSystemChangelogWriter::new();
@@ -205,14 +292,8 @@ fn run_release_with_git(
         git_provider,
         release_state_io,
     );
-    let input = ReleaseInputBuilder::default()
-        .no_commit(no_commit)
-        .no_tags(no_tags)
-        .keep_changesets(keep_changesets)
-        .build()
-        .expect("all fields have defaults");
 
-    operation.execute(dir.path(), &input)
+    operation.execute(&loaded, input)
 }
 
 // =============================================================================
@@ -303,42 +384,99 @@ fn system_test_successful_release_workspace() {
 
 #[test]
 fn system_test_rollback_on_tag_conflict() {
-    let dir = create_single_package_project();
+    for lockfile_existed in [false, true] {
+        let dir = create_single_package_project();
+        if lockfile_existed {
+            generate_lockfile(&dir);
+        }
+        init_git_repo(&dir);
+        git_add_all(&dir);
+        git_commit(&dir, "Initial commit");
+
+        write_changeset(&dir, "fix.md", "my-crate", "patch", "Fix a bug");
+        git_add_all(&dir);
+        git_commit(&dir, "Add changeset");
+
+        create_tag(&dir, "v1.0.1");
+
+        let lockfile_path = dir.path().join("Cargo.lock");
+        let changeset_path = dir.path().join(".changeset/changesets/fix.md");
+        let initial_version = read_version(&dir.path().join("Cargo.toml"));
+        let initial_commit_count = git_log_count(&dir);
+        let initial_lockfile = fs::read(&lockfile_path).ok();
+        let initial_changeset = fs::read(&changeset_path).expect("read changeset");
+
+        let result = run_release_with_git(&dir, false, false, false);
+
+        assert!(
+            matches!(result, Err(OperationError::SagaFailed { .. })),
+            "release should fail due to tag conflict with a complete rollback \
+             (lockfile existed: {lockfile_existed}), got {result:?}"
+        );
+        assert_eq!(
+            read_version(&dir.path().join("Cargo.toml")),
+            initial_version,
+            "version should be restored to original (lockfile existed: {lockfile_existed})"
+        );
+        assert_eq!(
+            git_log_count(&dir),
+            initial_commit_count,
+            "commit should be reset (lockfile existed: {lockfile_existed})"
+        );
+        assert_eq!(
+            fs::read(&lockfile_path).ok(),
+            initial_lockfile,
+            "Cargo.lock should be restored byte for byte, or removed if the release created it \
+             (lockfile existed: {lockfile_existed})"
+        );
+        assert_eq!(
+            fs::read(&changeset_path).expect("deleted changeset should be restored"),
+            initial_changeset,
+            "changeset file should be restored byte for byte (lockfile existed: {lockfile_existed})"
+        );
+    }
+}
+
+#[test]
+fn system_test_root_package_inherited_version_restored_on_tag_conflict() {
+    let dir = create_workspace_with_inheriting_root_package();
     init_git_repo(&dir);
     git_add_all(&dir);
     git_commit(&dir, "Initial commit");
 
-    write_changeset(&dir, "fix.md", "my-crate", "patch", "Fix a bug");
+    write_changeset(&dir, "fix.md", "root-crate", "patch", "Fix a bug");
     git_add_all(&dir);
     git_commit(&dir, "Add changeset");
 
-    create_tag(&dir, "v1.0.1");
+    create_tag(&dir, "root-crate@v1.0.1");
 
-    let initial_version = read_version(&dir.path().join("Cargo.toml"));
-    let initial_commit_count = git_log_count(&dir);
+    let manifest_paths = [
+        dir.path().join("Cargo.toml"),
+        dir.path().join("crates/crate-a/Cargo.toml"),
+    ];
+    let original_manifests: Vec<Vec<u8>> = manifest_paths
+        .iter()
+        .map(|path| fs::read(path).expect("read manifest"))
+        .collect();
 
-    let result = run_release_with_git(&dir, false, false, false);
+    let input = ReleaseInputBuilder::default()
+        .convert_inherited(true)
+        .build()
+        .expect("all fields have defaults");
+    let result = run_release_with_input(&dir, &input);
 
-    assert!(result.is_err(), "release should fail due to tag conflict");
-
-    let final_version = read_version(&dir.path().join("Cargo.toml"));
-    assert_eq!(
-        final_version, initial_version,
-        "version should be restored to original"
+    assert!(
+        matches!(result, Err(OperationError::SagaFailed { .. })),
+        "release should fail due to tag conflict with a complete rollback, got {result:?}"
     );
-
-    let final_commit_count = git_log_count(&dir);
-    assert_eq!(
-        final_commit_count, initial_commit_count,
-        "commit should be reset"
-    );
-
-    // Note: Changeset files are deleted via git (DeleteChangesetFilesStep uses
-    // git_provider.delete_files()), but the restore uses changeset_rw.restore_changeset().
-    // The backup is captured during execute() and stored in the output, but
-    // compensation receives the original input (before backup was captured).
-    // This is a known limitation in the current saga data flow design.
-    // The changeset file may or may not be restored depending on implementation details.
+    for (path, original) in manifest_paths.iter().zip(&original_manifests) {
+        assert_eq!(
+            fs::read(path).expect("read manifest"),
+            *original,
+            "{} should be restored byte for byte",
+            path.display()
+        );
+    }
 }
 
 #[test]
@@ -477,6 +615,7 @@ fn system_test_no_rollback_needed_for_dry_run() {
     let initial_commit_count = git_log_count(&dir);
 
     let project_provider = FileSystemProjectProvider::new();
+    let loaded = LoadedProject::load(&project_provider, dir.path()).expect("project should load");
     let changeset_reader = FileSystemChangesetIO::new(dir.path());
     let manifest_writer = FileSystemManifestWriter::new();
     let changelog_writer = FileSystemChangelogWriter::new();
@@ -497,7 +636,7 @@ fn system_test_no_rollback_needed_for_dry_run() {
         .expect("all fields have defaults");
 
     let result = operation
-        .execute(dir.path(), &input)
+        .execute(&loaded, &input)
         .expect("dry run should succeed");
 
     let ReleaseOutcome::DryRun(output) = result else {
@@ -1191,5 +1330,159 @@ fn system_test_release_auto_bumps_dependents() {
     assert!(
         lib_changelog.contains("core"),
         "lib changelog should reference the updated dependency name"
+    );
+}
+
+// =============================================================================
+// Comparison Link Tests
+// =============================================================================
+
+#[test]
+fn system_test_comparison_links_match_created_tags_single_package_crate_prefixed() {
+    let dir = create_single_package_project();
+    append_to_manifest(
+        &dir.path().join("Cargo.toml"),
+        "\n[package.metadata.changeset]\ntag-format = \"crate-prefixed\"\n",
+    );
+    init_git_repo(&dir);
+    add_git_remote(&dir, "origin", "https://github.com/owner/repo");
+    git_add_all(&dir);
+    git_commit(&dir, "Initial commit");
+
+    write_changeset(&dir, "fix.md", "my-crate", "patch", "Fix a bug");
+    git_add_all(&dir);
+    git_commit(&dir, "Add changeset");
+
+    let result = run_release_with_git(&dir, false, false, false).expect("release should succeed");
+    assert!(
+        matches!(result, ReleaseOutcome::Executed(_)),
+        "expected Executed outcome"
+    );
+
+    let changelog =
+        fs::read_to_string(dir.path().join("CHANGELOG.md")).expect("read root changelog");
+    assert!(
+        changelog.contains(
+            "[1.0.1]: https://github.com/owner/repo/compare/my-crate@v1.0.0...my-crate@v1.0.1"
+        ),
+        "expected crate-prefixed comparison link, got:\n{changelog}"
+    );
+
+    let tags = git_tags(&dir);
+    assert!(
+        tags.contains(&"my-crate@v1.0.1".to_string()),
+        "expected crate-prefixed tag, got: {tags:?}"
+    );
+}
+
+#[test]
+fn system_test_per_package_comparison_links_match_created_tags_in_workspace() {
+    let dir = create_workspace_project();
+    append_to_manifest(
+        &dir.path().join("Cargo.toml"),
+        "\n[workspace.metadata.changeset]\nchangelog = \"per-package\"\n",
+    );
+    init_git_repo(&dir);
+    add_git_remote(&dir, "origin", "https://github.com/owner/repo");
+    git_add_all(&dir);
+    git_commit(&dir, "Initial commit");
+
+    write_changeset(&dir, "feature-a.md", "crate-a", "minor", "Add feature to A");
+    write_changeset(&dir, "fix-b.md", "crate-b", "patch", "Fix bug in B");
+    git_add_all(&dir);
+    git_commit(&dir, "Add changesets");
+
+    let result = run_release_with_git(&dir, false, false, false).expect("release should succeed");
+    assert!(
+        matches!(result, ReleaseOutcome::Executed(_)),
+        "expected Executed outcome"
+    );
+
+    let expectations = [
+        (
+            "crates/crate-a/CHANGELOG.md",
+            "[1.1.0]: https://github.com/owner/repo/compare/crate-a@v1.0.0...crate-a@v1.1.0",
+            "crate-a@v1.1.0",
+        ),
+        (
+            "crates/crate-b/CHANGELOG.md",
+            "[2.0.1]: https://github.com/owner/repo/compare/crate-b@v2.0.0...crate-b@v2.0.1",
+            "crate-b@v2.0.1",
+        ),
+    ];
+    let tags = git_tags(&dir);
+    for (changelog_path, expected_link, expected_tag) in expectations {
+        let changelog =
+            fs::read_to_string(dir.path().join(changelog_path)).expect("read package changelog");
+        assert!(
+            changelog.contains(expected_link),
+            "expected {expected_link} in {changelog_path}, got:\n{changelog}"
+        );
+        assert!(
+            tags.contains(&expected_tag.to_string()),
+            "expected tag {expected_tag}, got: {tags:?}"
+        );
+    }
+}
+
+#[test]
+fn system_test_comparison_links_use_configured_template() {
+    let dir = create_single_package_project();
+    append_to_manifest(
+        &dir.path().join("Cargo.toml"),
+        "\n[package.metadata.changeset]\ntag-format = \"crate-prefixed\"\ncomparison-links-template = \"https://git.example.com/{repository}/compare/{base}..{target}\"\n",
+    );
+    init_git_repo(&dir);
+    add_git_remote(&dir, "origin", "https://git.example.com/team/project");
+    git_add_all(&dir);
+    git_commit(&dir, "Initial commit");
+
+    write_changeset(&dir, "fix.md", "my-crate", "patch", "Fix a bug");
+    git_add_all(&dir);
+    git_commit(&dir, "Add changeset");
+
+    let result = run_release_with_git(&dir, false, false, false).expect("release should succeed");
+    assert!(
+        matches!(result, ReleaseOutcome::Executed(_)),
+        "expected Executed outcome"
+    );
+
+    let changelog =
+        fs::read_to_string(dir.path().join("CHANGELOG.md")).expect("read root changelog");
+    assert!(
+        changelog.contains(
+            "[1.0.1]: https://git.example.com/team/project/compare/my-crate@v1.0.0..my-crate@v1.0.1"
+        ),
+        "expected templated comparison link, got:\n{changelog}"
+    );
+}
+
+#[test]
+fn system_test_comparison_links_disabled_ignores_template() {
+    let dir = create_single_package_project();
+    append_to_manifest(
+        &dir.path().join("Cargo.toml"),
+        "\n[package.metadata.changeset]\ntag-format = \"crate-prefixed\"\ncomparison-links = \"disabled\"\ncomparison-links-template = \"https://git.example.com/{repository}/compare/{base}..{target}\"\n",
+    );
+    init_git_repo(&dir);
+    add_git_remote(&dir, "origin", "https://git.example.com/team/project");
+    git_add_all(&dir);
+    git_commit(&dir, "Initial commit");
+
+    write_changeset(&dir, "fix.md", "my-crate", "patch", "Fix a bug");
+    git_add_all(&dir);
+    git_commit(&dir, "Add changeset");
+
+    let result = run_release_with_git(&dir, false, false, false).expect("release should succeed");
+    assert!(
+        matches!(result, ReleaseOutcome::Executed(_)),
+        "expected Executed outcome"
+    );
+
+    let changelog =
+        fs::read_to_string(dir.path().join("CHANGELOG.md")).expect("read root changelog");
+    assert!(
+        !changelog.contains("[1.0.1]:"),
+        "expected no comparison link, got:\n{changelog}"
     );
 }

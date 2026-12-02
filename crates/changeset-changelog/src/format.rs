@@ -82,7 +82,7 @@ mod tests {
     fn format_empty_entries() {
         let entries: Vec<ChangelogEntry> = vec![];
         let formatted = format_entries(&entries);
-        assert!(formatted.is_empty());
+        assert_eq!(formatted, "");
     }
 
     #[test]

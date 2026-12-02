@@ -284,7 +284,10 @@ mod tests {
             .iter()
             .find(|pf| pf.package().name() == "crate-b");
         assert!(files_b.is_some());
-        assert!(files_b.expect("crate-b should exist").files().is_empty());
+        assert_eq!(
+            files_b.expect("crate-b should exist").files(),
+            &Vec::<PathBuf>::new()
+        );
     }
 
     #[test]
@@ -316,11 +319,9 @@ mod tests {
             .iter()
             .find(|pf| pf.package().name() == "parent");
         assert!(parent.is_some());
-        assert!(
-            parent
-                .expect("parent package should exist")
-                .files()
-                .is_empty()
+        assert_eq!(
+            parent.expect("parent package should exist").files(),
+            &Vec::<PathBuf>::new()
         );
     }
 
@@ -456,7 +457,10 @@ mod tests {
             .packages()
             .iter()
             .find(|pf| pf.package().name() == "extra");
-        assert!(extra.expect("extra should exist").files().is_empty());
+        assert_eq!(
+            extra.expect("extra should exist").files(),
+            &Vec::<PathBuf>::new()
+        );
     }
 
     #[test]
@@ -517,7 +521,10 @@ mod tests {
             .packages()
             .iter()
             .find(|pf| pf.package().name() == "pkg-b");
-        assert!(b.expect("pkg-b should exist").files().is_empty());
+        assert_eq!(
+            b.expect("pkg-b should exist").files(),
+            &Vec::<PathBuf>::new()
+        );
     }
 
     #[test]
@@ -546,7 +553,10 @@ mod tests {
             .iter()
             .find(|pf| pf.package().name() == "helm-chart");
         assert!(helm.is_some());
-        assert!(helm.expect("helm-chart should exist").files().is_empty());
+        assert_eq!(
+            helm.expect("helm-chart should exist").files(),
+            &Vec::<PathBuf>::new()
+        );
     }
 
     #[test]
@@ -574,7 +584,7 @@ mod tests {
             .packages()
             .iter()
             .find(|pf| pf.package().name() == "pkg");
-        assert!(p.expect("pkg should exist").files().is_empty());
+        assert_eq!(p.expect("pkg should exist").files(), &Vec::<PathBuf>::new());
         assert_eq!(mapping.project().len(), 1);
     }
 
@@ -612,7 +622,10 @@ mod tests {
             .packages()
             .iter()
             .find(|pf| pf.package().name() == "helm-chart");
-        assert!(helm.expect("helm-chart should exist").files().is_empty());
+        assert_eq!(
+            helm.expect("helm-chart should exist").files(),
+            &Vec::<PathBuf>::new()
+        );
     }
 
     #[test]

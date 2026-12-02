@@ -415,8 +415,8 @@ mod tests {
 
         let plan = VersionPlanner::plan_releases(&[], &packages).expect("plan_releases");
 
-        assert!(plan.releases().is_empty());
-        assert!(plan.unknown_packages().is_empty());
+        assert_eq!(plan.releases(), &[]);
+        assert_eq!(plan.unknown_packages(), &Vec::<String>::new());
     }
 
     #[test]
@@ -427,7 +427,7 @@ mod tests {
         let plan = VersionPlanner::plan_releases(&changesets, &packages).expect("plan_releases");
 
         assert_eq!(plan.releases().len(), 1);
-        assert!(plan.unknown_packages().is_empty());
+        assert_eq!(plan.unknown_packages(), &Vec::<String>::new());
 
         let release = &plan.releases()[0];
         assert_eq!(release.name(), "my-crate");
@@ -467,7 +467,7 @@ mod tests {
         let plan = VersionPlanner::plan_releases(&changesets, &packages).expect("plan_releases");
 
         assert_eq!(plan.releases().len(), 2);
-        assert!(plan.unknown_packages().is_empty());
+        assert_eq!(plan.unknown_packages(), &Vec::<String>::new());
 
         let release_a = plan
             .releases()
@@ -491,7 +491,7 @@ mod tests {
 
         let plan = VersionPlanner::plan_releases(&changesets, &packages).expect("plan_releases");
 
-        assert!(plan.releases().is_empty());
+        assert_eq!(plan.releases(), &[]);
         assert_eq!(plan.unknown_packages(), &["unknown-crate"]);
     }
 
@@ -651,7 +651,7 @@ mod tests {
 
         let plan = VersionPlanner::plan_graduation(&packages).expect("plan_graduation");
 
-        assert!(plan.releases().is_empty());
+        assert_eq!(plan.releases(), &[]);
     }
 
     mod zero_version_behavior_tests {
@@ -833,7 +833,7 @@ mod tests {
             let plan = VersionPlanner::plan_zero_graduation(&packages, None)
                 .expect("plan_zero_graduation");
 
-            assert!(plan.releases().is_empty());
+            assert_eq!(plan.releases(), &[]);
         }
 
         #[test]
@@ -1338,7 +1338,7 @@ mod tests {
             )
             .expect("plan_releases_per_package");
 
-            assert!(plan.releases().is_empty());
+            assert_eq!(plan.releases(), &[]);
             assert_eq!(plan.unknown_packages(), &["unknown"]);
         }
 
@@ -1364,7 +1364,7 @@ mod tests {
             )
             .expect("plan_releases_per_package");
 
-            assert!(plan.releases().is_empty());
+            assert_eq!(plan.releases(), &[]);
         }
 
         #[test]
@@ -1451,7 +1451,7 @@ mod tests {
 
             assert_eq!(plan.releases().len(), 1);
             assert_eq!(plan.releases()[0].name(), "with-changeset");
-            assert!(plan.unknown_packages().is_empty());
+            assert_eq!(plan.unknown_packages(), &Vec::<String>::new());
         }
 
         #[test]
@@ -1501,7 +1501,7 @@ mod tests {
             )
             .expect("plan_releases_per_package");
 
-            assert!(plan.releases().is_empty());
+            assert_eq!(plan.releases(), &[]);
         }
 
         #[test]
@@ -1647,7 +1647,7 @@ mod tests {
             let plan =
                 VersionPlanner::plan_releases(&changesets, &packages).expect("plan_releases");
 
-            assert!(plan.releases().is_empty());
+            assert_eq!(plan.releases(), &[]);
             assert_eq!(plan.unknown_packages().len(), 3);
             assert!(plan.unknown_packages().contains(&"unknown1".to_string()));
             assert!(plan.unknown_packages().contains(&"unknown2".to_string()));
@@ -1676,7 +1676,7 @@ mod tests {
             )
             .expect("plan_releases_per_package");
 
-            assert!(plan.releases().is_empty());
+            assert_eq!(plan.releases(), &[]);
             assert!(
                 plan.unknown_packages().is_empty(),
                 "config for nonexistent packages does not add to unknown_packages"
@@ -1743,7 +1743,7 @@ mod tests {
             )
             .expect("should succeed");
 
-            assert!(plan.releases().is_empty());
+            assert_eq!(plan.releases(), &[]);
         }
 
         #[test]
@@ -1759,7 +1759,7 @@ mod tests {
             )
             .expect("should succeed");
 
-            assert!(plan.releases().is_empty());
+            assert_eq!(plan.releases(), &[]);
         }
     }
 }

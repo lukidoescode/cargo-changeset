@@ -1,6 +1,7 @@
 pub(crate) mod error_format;
 mod formatter;
 mod plain;
+mod rollback_report;
 mod status;
 pub(crate) mod writer;
 

@@ -8,7 +8,9 @@ use changeset_project::{
 };
 
 use crate::Result;
-use crate::traits::{DependencyGraphProvider, ProjectProvider};
+use crate::traits::{
+    AdditionalPackageDiscoverer, ChangesetDirectoryProvider, DependencyGraphProvider, ProjectLoader,
+};
 
 pub struct FileSystemProjectProvider;
 
@@ -25,7 +27,7 @@ impl Default for FileSystemProjectProvider {
     }
 }
 
-impl ProjectProvider for FileSystemProjectProvider {
+impl ProjectLoader for FileSystemProjectProvider {
     fn discover_project(&self, start_path: &Path) -> Result<CargoProject> {
         Ok(discover_project(start_path)?)
     }
@@ -36,7 +38,9 @@ impl ProjectProvider for FileSystemProjectProvider {
     ) -> Result<(RootChangesetConfig, HashMap<String, PackageChangesetConfig>)> {
         Ok(load_changeset_configs(project)?)
     }
+}
 
+impl ChangesetDirectoryProvider for FileSystemProjectProvider {
     fn ensure_changeset_dir(
         &self,
         project: &CargoProject,
@@ -44,7 +48,9 @@ impl ProjectProvider for FileSystemProjectProvider {
     ) -> Result<PathBuf> {
         Ok(ensure_changeset_dir(project, config)?)
     }
+}
 
+impl AdditionalPackageDiscoverer for FileSystemProjectProvider {
     fn discover_additional_packages(
         &self,
         project_root: &Path,
@@ -71,7 +77,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::FileSystemProjectProvider;
-    use crate::traits::ProjectProvider;
+    use crate::traits::AdditionalPackageDiscoverer;
 
     fn make_decl(json: &str) -> AdditionalPackageDeclaration {
         serde_json::from_str(json).expect("valid declaration JSON")
@@ -84,7 +90,7 @@ mod tests {
         let provider = FileSystemProjectProvider::new();
 
         let packages = provider.discover_additional_packages(dir.path(), &config)?;
-        assert!(packages.is_empty());
+        assert_eq!(packages, []);
         Ok(())
     }
 

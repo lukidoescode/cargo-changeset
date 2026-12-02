@@ -6,10 +6,13 @@ use gset::Getset;
 use indexmap::IndexMap;
 use semver::Version;
 
+use super::file_snapshot::FileSnapshot;
 use super::steps::{GraduationStateUpdate, PrereleaseStateUpdate};
-use super::types::{ChangelogFileState, ChangesetFileState, GitOptions, ReleaseClassification};
+use super::types::{ChangelogFileState, GitOptions, ReleaseClassification};
 use super::{ChangelogUpdate, CommitResult, GitOperationResult, TagResult};
 use crate::types::PackageVersion;
+
+pub(super) const CARGO_LOCKFILE_FILENAME: &str = "Cargo.lock";
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SagaReleaseOptions {
@@ -32,66 +35,21 @@ pub(super) enum ChangesetConsumedState {
     Cleared,
 }
 
-#[derive(Debug, Clone, Default, Getset)]
-pub struct ReleaseSagaData {
-    #[getset(get, vis = "pub(super)")]
-    changeset_dir: PathBuf,
-    #[getset(get, vis = "pub(super)")]
-    root_manifest_path: PathBuf,
-    pub(super) inherited_packages: Vec<String>,
-
-    #[getset(get, vis = "pub(super)")]
-    planned_releases: Vec<PackageVersion>,
-    #[getset(get, vis = "pub(super)")]
-    package_paths: IndexMap<String, PathBuf>,
-    #[getset(get, vis = "pub(super)")]
-    additional_package_manifests: IndexMap<String, AdditionalManifestInfo>,
-    #[getset(get, vis = "pub(super)")]
-    changelog_updates: Vec<ChangelogUpdate>,
-
-    pub(super) classification: ReleaseClassification,
-    pub(super) git_options: GitOptions,
-
-    #[getset(get, vis = "pub(super)")]
-    prerelease_state_update: Option<PrereleaseStateUpdate>,
-    #[getset(get, vis = "pub(super)")]
-    graduation_state_update: Option<GraduationStateUpdate>,
-
-    pub(super) changeset_files: Vec<ChangesetFileState>,
-
-    pub(super) manifest_updates: Vec<ManifestUpdate>,
-    pub(super) dependency_updates: Vec<DependencyUpdate>,
-    pub(super) workspace_version_removed: bool,
-    pub(super) original_workspace_version: Option<Version>,
-
-    pub(super) lockfile_backup: Option<Vec<u8>>,
-    pub(super) lockfile_path: Option<PathBuf>,
-
-    pub(super) staged_files: Vec<PathBuf>,
-    pub(super) files_were_staged: bool,
-
-    pub(super) commit_result: Option<CommitResult>,
-
-    pub(super) tags_created: Vec<TagResult>,
-
-    pub(super) changesets_deleted: Vec<PathBuf>,
-    pub(super) consumed_state: ChangesetConsumedState,
-    pub(super) consumed_files_cleared: Vec<ChangesetFileState>,
-
-    #[getset(get, vis = "pub(super)")]
-    changelog_backups: Vec<ChangelogFileState>,
-    changelogs_written: bool,
-
-    pub(super) version_tracking_writes: Vec<VersionTrackingWrite>,
-    pub(super) version_tracking_records: Vec<VersionTrackingWriteRecord>,
+#[derive(Debug, Clone)]
+pub(super) enum ManifestVersionTarget {
+    Cargo,
+    External {
+        format: ManifestFormat,
+        version_field_path: String,
+    },
 }
 
 #[derive(Debug, Clone)]
-pub(super) struct ManifestUpdate {
-    pub(super) manifest_path: PathBuf,
+pub(super) struct ManifestVersionWrite {
+    pub(super) manifest_snapshot: FileSnapshot,
+    pub(super) target: ManifestVersionTarget,
     pub(super) old_version: Version,
     pub(super) new_version: Version,
-    pub(super) written: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -119,6 +77,70 @@ pub(super) struct VersionTrackingWriteRecord {
     pub(super) written: bool,
 }
 
+#[derive(Debug, Clone)]
+pub(super) struct InheritingPackage {
+    pub(super) name: String,
+    pub(super) manifest_snapshot: FileSnapshot,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct WorkspaceVersionConversion {
+    pub(super) workspace_version: Version,
+    pub(super) inheriting_packages: Vec<InheritingPackage>,
+}
+
+#[derive(Debug, Clone, Default, Getset)]
+pub struct ReleaseSagaData {
+    #[getset(get, vis = "pub(super)")]
+    changeset_dir: PathBuf,
+    #[getset(get, vis = "pub(super)")]
+    root_manifest_path: PathBuf,
+    pub(super) workspace_version_conversion: Option<WorkspaceVersionConversion>,
+
+    #[getset(get, vis = "pub(super)")]
+    planned_releases: Vec<PackageVersion>,
+    #[getset(get, vis = "pub(super)")]
+    package_paths: IndexMap<String, PathBuf>,
+    #[getset(get, vis = "pub(super)")]
+    additional_package_manifests: IndexMap<String, AdditionalManifestInfo>,
+    #[getset(get, vis = "pub(super)")]
+    changelog_updates: Vec<ChangelogUpdate>,
+
+    pub(super) classification: ReleaseClassification,
+    pub(super) git_options: GitOptions,
+
+    #[getset(get, vis = "pub(super)")]
+    prerelease_state_update: Option<PrereleaseStateUpdate>,
+    #[getset(get, vis = "pub(super)")]
+    graduation_state_update: Option<GraduationStateUpdate>,
+
+    pub(super) changeset_files: Vec<FileSnapshot>,
+    pub(super) consumed_changesets: Vec<FileSnapshot>,
+
+    pub(super) manifest_version_writes: Vec<ManifestVersionWrite>,
+    pub(super) dependency_updates: Vec<DependencyUpdate>,
+
+    pub(super) lockfile_snapshot: Option<FileSnapshot>,
+    pub(super) lockfile_path: Option<PathBuf>,
+
+    pub(super) staged_files: Vec<PathBuf>,
+    pub(super) files_were_staged: bool,
+
+    pub(super) commit_result: Option<CommitResult>,
+
+    pub(super) tags_created: Vec<TagResult>,
+
+    pub(super) changesets_deleted: Vec<PathBuf>,
+    pub(super) consumed_state: ChangesetConsumedState,
+
+    #[getset(get, vis = "pub(super)")]
+    changelog_backups: Vec<ChangelogFileState>,
+    changelogs_written: bool,
+
+    pub(super) version_tracking_writes: Vec<VersionTrackingWrite>,
+    pub(super) version_tracking_records: Vec<VersionTrackingWriteRecord>,
+}
+
 impl ReleaseSagaData {
     pub fn new(
         changeset_dir: PathBuf,
@@ -126,24 +148,15 @@ impl ReleaseSagaData {
         planned_releases: Vec<PackageVersion>,
         package_paths: IndexMap<String, PathBuf>,
         changelog_updates: Vec<ChangelogUpdate>,
-        changeset_files: Vec<PathBuf>,
+        changeset_files: Vec<FileSnapshot>,
     ) -> Self {
-        let changeset_file_states = changeset_files
-            .into_iter()
-            .map(|path| ChangesetFileState {
-                path,
-                original_consumed_status: None,
-                backup: None,
-            })
-            .collect();
-
         Self {
             changeset_dir,
             root_manifest_path,
             planned_releases,
             package_paths,
             changelog_updates,
-            changeset_files: changeset_file_states,
+            changeset_files,
             ..Default::default()
         }
     }
@@ -154,8 +167,21 @@ impl ReleaseSagaData {
         self
     }
 
-    pub fn with_inherited_packages(mut self, inherited_packages: Vec<String>) -> Self {
-        self.inherited_packages = inherited_packages;
+    pub fn with_workspace_version_conversion(
+        mut self,
+        conversion: Option<WorkspaceVersionConversion>,
+    ) -> Self {
+        self.workspace_version_conversion = conversion;
+        self
+    }
+
+    pub fn with_consumed_changesets(mut self, consumed_changesets: Vec<FileSnapshot>) -> Self {
+        self.consumed_changesets = consumed_changesets;
+        self
+    }
+
+    pub fn with_lockfile_snapshot(mut self, lockfile_snapshot: Option<FileSnapshot>) -> Self {
+        self.lockfile_snapshot = lockfile_snapshot;
         self
     }
 

@@ -11,9 +11,13 @@ use changeset_core::VersionTrackingDependency;
 
 use crate::traits::{
     AdditionalPackageConfigWriter, ExternalManifestVersionReader, ExternalManifestVersionWriter,
-    InheritedVersionChecker, LockfileUpdater, ManifestDependencyWriter, ManifestMetadataWriter,
-    ManifestVersionWriter, VersionTrackingDependencyWriter, WorkspaceVersionManager,
+    FileSnapshotIO, InheritedVersionChecker, LockfileUpdater, ManifestDependencyWriter,
+    ManifestMetadataWriter, ManifestVersionWriter, VersionTrackingDependencyWriter,
+    WorkspaceVersionManager,
 };
+use crate::types::FileContent;
+
+use super::file_snapshot;
 
 pub struct FileSystemManifestWriter;
 
@@ -65,14 +69,6 @@ impl ManifestDependencyWriter for FileSystemManifestWriter {
 }
 
 impl WorkspaceVersionManager for FileSystemManifestWriter {
-    fn read_workspace_version(&self, manifest_path: &Path) -> Result<Option<Version>> {
-        match changeset_manifest::read_workspace_version(manifest_path) {
-            Ok(version) => Ok(Some(version)),
-            Err(changeset_manifest::ManifestError::MissingField { .. }) => Ok(None),
-            Err(e) => Err(e.into()),
-        }
-    }
-
     fn remove_workspace_version(&self, manifest_path: &Path) -> Result<()> {
         Ok(changeset_manifest::remove_workspace_version(manifest_path)?)
     }
@@ -82,6 +78,16 @@ impl WorkspaceVersionManager for FileSystemManifestWriter {
             manifest_path,
             version,
         )?)
+    }
+}
+
+impl FileSnapshotIO for FileSystemManifestWriter {
+    fn snapshot_file(&self, path: &Path) -> Result<FileContent> {
+        file_snapshot::snapshot_file(path)
+    }
+
+    fn restore_file(&self, path: &Path, content: &FileContent) -> Result<()> {
+        file_snapshot::restore_file(path, content)
     }
 }
 
@@ -102,44 +108,6 @@ impl LockfileUpdater for FileSystemManifestWriter {
             });
         }
 
-        Ok(())
-    }
-
-    fn read_lockfile(&self, project_root: &Path) -> Result<Option<Vec<u8>>> {
-        let lockfile_path = project_root.join("Cargo.lock");
-        if lockfile_path.exists() {
-            let content =
-                std::fs::read(&lockfile_path).map_err(|source| OperationError::LockfileRead {
-                    path: lockfile_path,
-                    source,
-                })?;
-            Ok(Some(content))
-        } else {
-            Ok(None)
-        }
-    }
-
-    fn restore_lockfile(&self, project_root: &Path, content: &[u8]) -> Result<()> {
-        let lockfile_path = project_root.join("Cargo.lock");
-        std::fs::write(&lockfile_path, content).map_err(|source| {
-            OperationError::LockfileWrite {
-                path: lockfile_path,
-                source,
-            }
-        })?;
-        Ok(())
-    }
-
-    fn remove_lockfile(&self, project_root: &Path) -> Result<()> {
-        let lockfile_path = project_root.join("Cargo.lock");
-        if lockfile_path.exists() {
-            std::fs::remove_file(&lockfile_path).map_err(|source| {
-                OperationError::LockfileWrite {
-                    path: lockfile_path,
-                    source,
-                }
-            })?;
-        }
         Ok(())
     }
 }

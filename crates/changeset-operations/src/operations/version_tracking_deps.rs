@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use changeset_core::{
     CARGO_MANIFEST_FILENAME, ManifestFormat, VersionTrackingDependency, VersionTrackingManifest,
@@ -7,9 +7,9 @@ use changeset_manifest::MetadataSection;
 use changeset_project::ProjectKind;
 use gset::Getset;
 
-use crate::Result;
 use crate::error::OperationError;
-use crate::traits::{ProjectProvider, VersionTrackingDependencyWriter};
+use crate::traits::VersionTrackingDependencyWriter;
+use crate::{LoadedProject, Result};
 
 pub struct VersionTrackingDependencyAddInput {
     package_name: String,
@@ -81,35 +81,30 @@ pub struct VersionTrackingDependencySummary {
     version_field_path: String,
 }
 
-pub struct VersionTrackingDependencyAddOperation<P, W> {
-    project_provider: P,
+pub struct VersionTrackingDependencyAddOperation<W> {
     writer: W,
 }
 
-impl<P, W> VersionTrackingDependencyAddOperation<P, W>
+impl<W> VersionTrackingDependencyAddOperation<W>
 where
-    P: ProjectProvider,
     W: VersionTrackingDependencyWriter,
 {
     #[must_use]
-    pub fn new(project_provider: P, writer: W) -> Self {
-        Self {
-            project_provider,
-            writer,
-        }
+    pub fn new(writer: W) -> Self {
+        Self { writer }
     }
 
     /// # Errors
     ///
-    /// Returns an error if the project cannot be discovered, configs cannot be loaded,
-    /// or the manifest cannot be written.
+    /// Returns an error if no crate or additional package has the given name, or the
+    /// manifest cannot be written.
     pub fn execute(
         &self,
-        start_path: &Path,
+        loaded: &LoadedProject,
         input: VersionTrackingDependencyAddInput,
     ) -> Result<Vec<VersionTrackingDependencyEvent>> {
-        let project = self.project_provider.discover_project(start_path)?;
-        let (root_config, _) = self.project_provider.load_configs(&project)?;
+        let project = loaded.project();
+        let root_config = loaded.root_config();
 
         let dependency = VersionTrackingDependency::new(
             input.dependency_name.clone(),
@@ -131,7 +126,7 @@ where
             .any(|p| p.name() == &input.package_name);
 
         if is_additional {
-            let (manifest_path, section) = resolve_workspace_manifest(&project);
+            let (manifest_path, section) = resolve_workspace_manifest(project);
             self.writer.add_dependency_to_additional_package(
                 &manifest_path,
                 section,
@@ -139,7 +134,7 @@ where
                 &dependency,
             )?;
         } else if is_crate {
-            let crate_manifest = find_crate_manifest(&project, &input.package_name)?;
+            let crate_manifest = find_crate_manifest(project, &input.package_name)?;
             self.writer
                 .add_dependency_to_crate(&crate_manifest, &dependency)?;
         } else {
@@ -155,35 +150,30 @@ where
     }
 }
 
-pub struct VersionTrackingDependencyRemoveOperation<P, W> {
-    project_provider: P,
+pub struct VersionTrackingDependencyRemoveOperation<W> {
     writer: W,
 }
 
-impl<P, W> VersionTrackingDependencyRemoveOperation<P, W>
+impl<W> VersionTrackingDependencyRemoveOperation<W>
 where
-    P: ProjectProvider,
     W: VersionTrackingDependencyWriter,
 {
     #[must_use]
-    pub fn new(project_provider: P, writer: W) -> Self {
-        Self {
-            project_provider,
-            writer,
-        }
+    pub fn new(writer: W) -> Self {
+        Self { writer }
     }
 
     /// # Errors
     ///
-    /// Returns an error if the project cannot be discovered, configs cannot be loaded,
-    /// or the manifest cannot be written.
+    /// Returns an error if no crate or additional package has the given name, or the
+    /// manifest cannot be written.
     pub fn execute(
         &self,
-        start_path: &Path,
+        loaded: &LoadedProject,
         input: VersionTrackingDependencyRemoveInput,
     ) -> Result<Vec<VersionTrackingDependencyEvent>> {
-        let project = self.project_provider.discover_project(start_path)?;
-        let (root_config, _) = self.project_provider.load_configs(&project)?;
+        let project = loaded.project();
+        let root_config = loaded.root_config();
 
         let is_additional = root_config
             .additional_packages()
@@ -196,7 +186,7 @@ where
             .any(|p| p.name() == &input.package_name);
 
         if is_additional {
-            let (manifest_path, section) = resolve_workspace_manifest(&project);
+            let (manifest_path, section) = resolve_workspace_manifest(project);
             self.writer.remove_dependency_from_additional_package(
                 &manifest_path,
                 section,
@@ -204,7 +194,7 @@ where
                 &input.dependency_name,
             )?;
         } else if is_crate {
-            let crate_manifest = find_crate_manifest(&project, &input.package_name)?;
+            let crate_manifest = find_crate_manifest(project, &input.package_name)?;
             self.writer
                 .remove_dependency_from_crate(&crate_manifest, &input.dependency_name)?;
         } else {
@@ -220,29 +210,26 @@ where
     }
 }
 
-pub struct VersionTrackingDependencyListOperation<P> {
-    project_provider: P,
-}
+#[derive(Default)]
+pub struct VersionTrackingDependencyListOperation;
 
-impl<P> VersionTrackingDependencyListOperation<P>
-where
-    P: ProjectProvider,
-{
+impl VersionTrackingDependencyListOperation {
     #[must_use]
-    pub fn new(project_provider: P) -> Self {
-        Self { project_provider }
+    pub fn new() -> Self {
+        Self
     }
 
     /// # Errors
     ///
-    /// Returns an error if the project cannot be discovered or configs cannot be loaded.
+    /// Returns an error if no crate or additional package is named `package_name`.
     pub fn execute(
         &self,
-        start_path: &Path,
+        loaded: &LoadedProject,
         package_name: &str,
     ) -> Result<Vec<VersionTrackingDependencyEvent>> {
-        let project = self.project_provider.discover_project(start_path)?;
-        let (root_config, package_configs) = self.project_provider.load_configs(&project)?;
+        let project = loaded.project();
+        let root_config = loaded.root_config();
+        let package_configs = loaded.package_configs();
 
         let additional_pkg = root_config
             .additional_packages()
@@ -329,7 +316,7 @@ fn find_crate_manifest(
 
 #[cfg(test)]
 mod tests {
-    use std::path::{Path, PathBuf};
+    use std::path::PathBuf;
 
     use changeset_core::{
         AdditionalPackageDeclaration, AdditionalPackageManifest, ManifestFormat,
@@ -372,11 +359,12 @@ mod tests {
     fn add_dependency_to_additional_package_succeeds() {
         let config = RootChangesetConfig::default()
             .with_additional_packages(vec![make_decl_with_deps("my-chart", vec![])]);
-        let provider =
-            MockProjectProvider::workspace(vec![("crate-a", "1.0.0")]).with_root_config(config);
+        let loaded = MockProjectProvider::workspace(vec![("crate-a", "1.0.0")])
+            .with_root_config(config)
+            .loaded_project();
         let writer = MockManifestWriter::new();
 
-        let op = VersionTrackingDependencyAddOperation::new(provider, writer);
+        let op = VersionTrackingDependencyAddOperation::new(writer);
         let input = VersionTrackingDependencyAddInput::new(
             "my-chart".to_string(),
             "crate-a".to_string(),
@@ -385,9 +373,7 @@ mod tests {
             "appVersion".to_string(),
         );
 
-        let events = op
-            .execute(Path::new("/any"), input)
-            .expect("should succeed");
+        let events = op.execute(&loaded, input).expect("should succeed");
         assert!(events.iter().any(|e| matches!(
             e,
             VersionTrackingDependencyEvent::Added {
@@ -399,10 +385,10 @@ mod tests {
 
     #[test]
     fn add_dependency_to_crate_succeeds() {
-        let provider = MockProjectProvider::workspace(vec![("crate-a", "1.0.0")]);
+        let loaded = MockProjectProvider::workspace(vec![("crate-a", "1.0.0")]).loaded_project();
         let writer = MockManifestWriter::new();
 
-        let op = VersionTrackingDependencyAddOperation::new(provider, writer);
+        let op = VersionTrackingDependencyAddOperation::new(writer);
         let input = VersionTrackingDependencyAddInput::new(
             "crate-a".to_string(),
             "my-chart".to_string(),
@@ -411,9 +397,7 @@ mod tests {
             "appVersion".to_string(),
         );
 
-        let events = op
-            .execute(Path::new("/any"), input)
-            .expect("should succeed");
+        let events = op.execute(&loaded, input).expect("should succeed");
         assert!(events.iter().any(|e| matches!(
             e,
             VersionTrackingDependencyEvent::Added {
@@ -425,10 +409,10 @@ mod tests {
 
     #[test]
     fn add_dependency_to_unknown_package_fails() {
-        let provider = MockProjectProvider::workspace(vec![("crate-a", "1.0.0")]);
+        let loaded = MockProjectProvider::workspace(vec![("crate-a", "1.0.0")]).loaded_project();
         let writer = MockManifestWriter::new();
 
-        let op = VersionTrackingDependencyAddOperation::new(provider, writer);
+        let op = VersionTrackingDependencyAddOperation::new(writer);
         let input = VersionTrackingDependencyAddInput::new(
             "nonexistent".to_string(),
             "crate-a".to_string(),
@@ -437,7 +421,7 @@ mod tests {
             "appVersion".to_string(),
         );
 
-        let result = op.execute(Path::new("/any"), input);
+        let result = op.execute(&loaded, input);
         assert!(matches!(
             result,
             Err(OperationError::PackageNotFound { .. })
@@ -451,19 +435,18 @@ mod tests {
                 "my-chart",
                 vec![make_tracking_dep("crate-a")],
             )]);
-        let provider =
-            MockProjectProvider::workspace(vec![("crate-a", "1.0.0")]).with_root_config(config);
+        let loaded = MockProjectProvider::workspace(vec![("crate-a", "1.0.0")])
+            .with_root_config(config)
+            .loaded_project();
         let writer = MockManifestWriter::new();
 
-        let op = VersionTrackingDependencyRemoveOperation::new(provider, writer);
+        let op = VersionTrackingDependencyRemoveOperation::new(writer);
         let input = VersionTrackingDependencyRemoveInput::new(
             "my-chart".to_string(),
             "crate-a".to_string(),
         );
 
-        let events = op
-            .execute(Path::new("/any"), input)
-            .expect("should succeed");
+        let events = op.execute(&loaded, input).expect("should succeed");
         assert!(events.iter().any(|e| matches!(
             e,
             VersionTrackingDependencyEvent::Removed {
@@ -475,16 +458,16 @@ mod tests {
 
     #[test]
     fn remove_dependency_from_unknown_package_fails() {
-        let provider = MockProjectProvider::workspace(vec![("crate-a", "1.0.0")]);
+        let loaded = MockProjectProvider::workspace(vec![("crate-a", "1.0.0")]).loaded_project();
         let writer = MockManifestWriter::new();
 
-        let op = VersionTrackingDependencyRemoveOperation::new(provider, writer);
+        let op = VersionTrackingDependencyRemoveOperation::new(writer);
         let input = VersionTrackingDependencyRemoveInput::new(
             "nonexistent".to_string(),
             "crate-a".to_string(),
         );
 
-        let result = op.execute(Path::new("/any"), input);
+        let result = op.execute(&loaded, input);
         assert!(matches!(
             result,
             Err(OperationError::PackageNotFound { .. })
@@ -496,13 +479,12 @@ mod tests {
         let dep = make_tracking_dep("crate-a");
         let config = RootChangesetConfig::default()
             .with_additional_packages(vec![make_decl_with_deps("my-chart", vec![dep])]);
-        let provider =
-            MockProjectProvider::workspace(vec![("crate-a", "1.0.0")]).with_root_config(config);
+        let loaded = MockProjectProvider::workspace(vec![("crate-a", "1.0.0")])
+            .with_root_config(config)
+            .loaded_project();
 
-        let op = VersionTrackingDependencyListOperation::new(provider);
-        let events = op
-            .execute(Path::new("/any"), "my-chart")
-            .expect("should succeed");
+        let op = VersionTrackingDependencyListOperation::new();
+        let events = op.execute(&loaded, "my-chart").expect("should succeed");
 
         let listed = events.iter().find_map(|e| {
             if let VersionTrackingDependencyEvent::Listed(s) = e {
@@ -520,13 +502,12 @@ mod tests {
     fn list_dependencies_for_package_with_none_returns_no_dependencies() {
         let config = RootChangesetConfig::default()
             .with_additional_packages(vec![make_decl_with_deps("my-chart", vec![])]);
-        let provider =
-            MockProjectProvider::workspace(vec![("crate-a", "1.0.0")]).with_root_config(config);
+        let loaded = MockProjectProvider::workspace(vec![("crate-a", "1.0.0")])
+            .with_root_config(config)
+            .loaded_project();
 
-        let op = VersionTrackingDependencyListOperation::new(provider);
-        let events = op
-            .execute(Path::new("/any"), "my-chart")
-            .expect("should succeed");
+        let op = VersionTrackingDependencyListOperation::new();
+        let events = op.execute(&loaded, "my-chart").expect("should succeed");
         assert!(events.iter().any(|e| matches!(
             e,
             VersionTrackingDependencyEvent::NoDependencies { package_name } if package_name == "my-chart"
@@ -535,10 +516,10 @@ mod tests {
 
     #[test]
     fn list_dependencies_for_unknown_package_fails() {
-        let provider = MockProjectProvider::workspace(vec![("crate-a", "1.0.0")]);
-        let op = VersionTrackingDependencyListOperation::new(provider);
+        let loaded = MockProjectProvider::workspace(vec![("crate-a", "1.0.0")]).loaded_project();
+        let op = VersionTrackingDependencyListOperation::new();
 
-        let result = op.execute(Path::new("/any"), "nonexistent");
+        let result = op.execute(&loaded, "nonexistent");
         assert!(matches!(
             result,
             Err(OperationError::PackageNotFound { .. })

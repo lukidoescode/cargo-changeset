@@ -5,12 +5,13 @@ use changeset_manifest::{InitConfig, MetadataSection};
 use semver::Version;
 
 use crate::Result;
-use crate::traits::InheritedVersionChecker;
+use crate::traits::{FileSnapshotIO, InheritedVersionChecker};
 
 pub trait FullManifestWriter:
     ManifestVersionWriter
     + ManifestDependencyWriter
     + WorkspaceVersionManager
+    + FileSnapshotIO
     + InheritedVersionChecker
     + LockfileUpdater
 {
@@ -19,6 +20,7 @@ impl<
     T: ManifestVersionWriter
         + ManifestDependencyWriter
         + WorkspaceVersionManager
+        + FileSnapshotIO
         + InheritedVersionChecker
         + LockfileUpdater,
 > FullManifestWriter for T
@@ -50,13 +52,6 @@ pub trait ManifestDependencyWriter: Send + Sync {
 }
 
 pub trait WorkspaceVersionManager: Send + Sync {
-    /// Returns `Ok(None)` if the workspace version field is not present.
-    ///
-    /// # Errors
-    ///
-    /// Propagates manifest read errors.
-    fn read_workspace_version(&self, manifest_path: &Path) -> Result<Option<Version>>;
-
     /// # Errors
     ///
     /// Propagates manifest write errors.
@@ -73,21 +68,6 @@ pub trait LockfileUpdater: Send + Sync {
     ///
     /// Returns an error if the `cargo update --workspace` command fails.
     fn update_lockfile(&self, project_root: &Path) -> Result<()>;
-
-    /// # Errors
-    ///
-    /// Returns an error if the lockfile exists but cannot be read.
-    fn read_lockfile(&self, project_root: &Path) -> Result<Option<Vec<u8>>>;
-
-    /// # Errors
-    ///
-    /// Returns an error if the lockfile cannot be written.
-    fn restore_lockfile(&self, project_root: &Path, content: &[u8]) -> Result<()>;
-
-    /// # Errors
-    ///
-    /// Returns an error if the lockfile exists but cannot be removed.
-    fn remove_lockfile(&self, project_root: &Path) -> Result<()>;
 }
 
 pub trait ExternalManifestVersionWriter: Send + Sync {

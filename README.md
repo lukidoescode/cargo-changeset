@@ -303,7 +303,7 @@ Consume changesets and execute the release.
 | Flag | Description |
 |------|-------------|
 | `--dry-run` | Preview changes without modifying files |
-| `--convert` | Convert inherited versions (`version.workspace = true`) to explicit |
+| `--convert` | Convert every inherited version (`version.workspace = true`) to an explicit version and remove `workspace.package.version` |
 | `--no-commit` | Skip git commit; allows dirty working tree |
 | `--no-tags` | Skip creating git tags |
 | `--keep-changesets` | Do not delete changeset files after release |
@@ -356,7 +356,7 @@ none-bump-behavior = "promote-to-patch"
 | `commit` | bool | `true` | Create a git commit on release |
 | `tags` | bool | `true` | Create git tags on release |
 | `keep-changesets` | bool | `false` | Keep changeset files after release |
-| `tag-format` | string | `"version-only"` | `"version-only"` (`v1.0.0`) or `"crate-prefixed"` (`crate@v1.0.0`) |
+| `tag-format` | string | `"version-only"` | `"version-only"` (`v1.0.0`) or `"crate-prefixed"` (`crate@v1.0.0`); workspaces always use crate-prefixed tags |
 | `changelog` | string | `"root"` | `"root"` (single CHANGELOG.md) or `"per-package"` (one per crate) |
 | `comparison-links` | string | `"auto"` | `"auto"`, `"enabled"`, or `"disabled"` |
 | `zero-version-behavior` | string | `"effective-minor"` | `"effective-minor"` or `"auto-promote-on-major"` — see [Advanced Topics](#advanced-topics) |
@@ -365,7 +365,7 @@ none-bump-behavior = "promote-to-patch"
 | `none-bump-promote-message-template` | string | `"Internal architectural changes"` | Changelog message when `none` bumps are promoted to `patch` |
 | `commit-title-template` | string | `"{new-version}"` | Template for the release commit title |
 | `changes-in-body` | bool | `true` | Include version transitions in the commit body |
-| `comparison-links-template` | string | _(auto-detected)_ | Custom URL template with `{repository}`, `{base}`, `{target}` placeholders |
+| `comparison-links-template` | string | _(auto-detected)_ | Custom comparison URL template. `{repository}` is `<owner>/<repo>` from the `origin` remote, `{base}` and `{target}` are the release tags; overrides forge detection and also works for self-hosted hosts; ignored when `comparison-links = "disabled"` |
 | `dependency-bump-changelog-template` | string | ``"Updated dependency `{dependency}` to v{version}"`` | Template for auto-generated dependency bump changelog entries |
 | `ignored-files` | array | `[]` | Glob patterns for files to ignore in change detection |
 
@@ -481,7 +481,7 @@ The action reads `user.name` and `user.email` from git config and passes them in
 | Input | Default | Description |
 |-------|---------|-------------|
 | `dry-run` | `false` | Preview without modifying files |
-| `convert` | `false` | Convert inherited versions to explicit |
+| `convert` | `false` | Convert every inherited version (`version.workspace = true`) to an explicit version and remove `workspace.package.version` |
 | `no-commit` | `false` | Skip creating a release commit |
 | `no-tags` | `false` | Skip creating git tags |
 | `keep-changesets` | `false` | Keep changeset files after release |

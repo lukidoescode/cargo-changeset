@@ -1,12 +1,15 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use changeset_core::{Changeset, PackageInfo, PrereleaseSpec};
+use changeset_core::{PackageInfo, PrereleaseSpec};
 use changeset_project::GraduationState;
 use gset::Getset;
 use indexmap::IndexMap;
 use semver::Version;
 
+use super::saga_data::WorkspaceVersionConversion;
+use super::tag_naming::ReleaseTagNamer;
+use crate::LoadedProject;
 use crate::types::{PackageReleaseConfig, PackageVersion};
 
 #[derive(Default)]
@@ -240,6 +243,37 @@ impl GitOperationResult {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Getset)]
+pub struct InheritedVersionConversion {
+    #[getset(get, vis = "pub")]
+    workspace_version: Version,
+    #[getset(get, vis = "pub")]
+    packages: Vec<String>,
+}
+
+impl InheritedVersionConversion {
+    #[must_use]
+    pub fn new(workspace_version: Version, packages: Vec<String>) -> Self {
+        Self {
+            workspace_version,
+            packages,
+        }
+    }
+}
+
+impl From<&WorkspaceVersionConversion> for InheritedVersionConversion {
+    fn from(conversion: &WorkspaceVersionConversion) -> Self {
+        Self::new(
+            conversion.workspace_version.clone(),
+            conversion
+                .inheriting_packages
+                .iter()
+                .map(|package| package.name.clone())
+                .collect(),
+        )
+    }
+}
+
 #[must_use]
 #[derive(Debug, Clone, Getset)]
 pub struct ReleaseOutput {
@@ -253,6 +287,8 @@ pub struct ReleaseOutput {
     changelog_updates: Vec<ChangelogUpdate>,
     #[getset(get_as_ref, vis = "pub", ty = "Option<&GitOperationResult>")]
     git_result: Option<GitOperationResult>,
+    #[getset(get_as_ref, vis = "pub", ty = "Option<&InheritedVersionConversion>")]
+    inherited_version_conversion: Option<InheritedVersionConversion>,
 }
 
 impl ReleaseOutput {
@@ -269,6 +305,14 @@ impl ReleaseOutput {
             changesets_consumed,
             changelog_updates,
             git_result,
+            inherited_version_conversion: None,
+        }
+    }
+
+    pub fn with_inherited_version_conversion(self, conversion: InheritedVersionConversion) -> Self {
+        Self {
+            inherited_version_conversion: Some(conversion),
+            ..self
         }
     }
 
@@ -295,9 +339,9 @@ pub(crate) struct GitOptions {
     pub(crate) should_delete_changesets: bool,
 }
 
-pub(super) enum PrepareResult {
-    Ready(Box<ReleaseContext>),
-    EarlyReturn(ReleaseOutcome),
+pub(super) enum PrepareResult<'a> {
+    Ready(Box<ReleaseContext<'a>>),
+    EarlyReturn(Box<ReleaseOutcome>),
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -307,9 +351,8 @@ pub(crate) struct ReleaseClassification {
     pub(crate) is_prerelease_release: bool,
 }
 
-pub(super) struct ReleaseContext {
-    pub(super) project: changeset_project::CargoProject,
-    pub(super) root_config: changeset_project::RootChangesetConfig,
+pub(super) struct ReleaseContext<'a> {
+    pub(super) loaded: &'a LoadedProject,
     pub(super) changeset_dir: PathBuf,
     pub(super) changeset_files: Vec<PathBuf>,
     pub(super) prerelease_state: Option<changeset_project::PrereleaseState>,
@@ -317,10 +360,10 @@ pub(super) struct ReleaseContext {
     pub(super) per_package_config: HashMap<String, PackageReleaseConfig>,
     pub(super) classification: ReleaseClassification,
     pub(super) git_options: GitOptions,
-    pub(super) inherited_packages: Vec<String>,
+    pub(super) tag_namer: &'static dyn ReleaseTagNamer,
+    pub(super) workspace_version_conversion: Option<WorkspaceVersionConversion>,
     pub(super) additional_packages: Vec<PackageInfo>,
     pub(super) all_packages: Vec<PackageInfo>,
-    pub(super) package_configs: HashMap<String, changeset_project::PackageChangesetConfig>,
 }
 
 #[derive(Debug, Clone)]
@@ -328,13 +371,6 @@ pub(crate) struct ChangelogFileState {
     pub(crate) path: PathBuf,
     pub(crate) original_content: Option<String>,
     pub(crate) file_existed: bool,
-}
-
-#[derive(Debug, Clone)]
-pub(crate) struct ChangesetFileState {
-    pub(crate) path: PathBuf,
-    pub(crate) original_consumed_status: Option<String>,
-    pub(crate) backup: Option<Changeset>,
 }
 
 pub(super) struct ReleasePlan {

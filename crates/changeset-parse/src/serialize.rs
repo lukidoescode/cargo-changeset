@@ -7,8 +7,8 @@ use changeset_core::{BumpType, ChangeCategory, Changeset};
 
 #[derive(Serialize)]
 struct FrontMatterOutput<'a> {
-    #[serde(skip_serializing_if = "is_default_category")]
-    category: ChangeCategory,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    category: Option<ChangeCategory>,
     #[serde(
         skip_serializing_if = "Option::is_none",
         rename = "consumedForPrerelease"
@@ -20,6 +20,14 @@ struct FrontMatterOutput<'a> {
     releases: IndexMap<&'a str, BumpType>,
 }
 
+/// Serializes a changeset into YAML front matter followed by its markdown summary.
+///
+/// The category is omitted from the front matter when it is the default.
+///
+/// # Errors
+///
+/// Returns [`FormatError::Validation`] if the changeset declares no releases and
+/// [`FormatError::Yaml`] if the front matter cannot be serialized.
 #[must_use = "serialization result should be handled"]
 pub fn serialize_changeset(changeset: &Changeset) -> Result<String, FormatError> {
     if changeset.releases().is_empty() {
@@ -33,7 +41,8 @@ pub fn serialize_changeset(changeset: &Changeset) -> Result<String, FormatError>
         .collect();
 
     let front_matter = FrontMatterOutput {
-        category: changeset.category(),
+        category: Some(changeset.category())
+            .filter(|category| *category != ChangeCategory::default()),
         consumed_for_prerelease: changeset.consumed_for_prerelease().map(String::as_str),
         graduate: changeset.graduate(),
         releases: releases_map,
@@ -54,10 +63,6 @@ pub fn serialize_changeset(changeset: &Changeset) -> Result<String, FormatError>
     }
 
     Ok(output)
-}
-
-fn is_default_category(category: &ChangeCategory) -> bool {
-    *category == ChangeCategory::default()
 }
 
 #[cfg(test)]

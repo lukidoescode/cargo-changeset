@@ -466,7 +466,7 @@ mod tests {
         let temp = tempfile::tempdir().expect("create temp dir");
         let result =
             discover_additional_packages(temp.path(), &[]).expect("should succeed with empty");
-        assert!(result.is_empty());
+        assert_eq!(result, []);
     }
 
     #[test]
@@ -556,7 +556,7 @@ mod tests {
 
         let result = expand_glob_pattern(root, "crates/*", &[])?;
 
-        assert!(result.is_empty());
+        assert_eq!(result, Vec::<PathBuf>::new());
         Ok(())
     }
 

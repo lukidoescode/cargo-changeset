@@ -8,7 +8,7 @@ use changeset_project::{
 
 use crate::Result;
 
-pub trait ProjectProvider: Send + Sync {
+pub trait ProjectLoader: Send + Sync {
     /// # Errors
     ///
     /// Returns an error if no project can be found from the given path.
@@ -21,7 +21,9 @@ pub trait ProjectProvider: Send + Sync {
         &self,
         project: &CargoProject,
     ) -> Result<(RootChangesetConfig, HashMap<String, PackageChangesetConfig>)>;
+}
 
+pub trait ChangesetDirectoryProvider: Send + Sync {
     /// # Errors
     ///
     /// Returns an error if the changeset directory cannot be created.
@@ -30,7 +32,9 @@ pub trait ProjectProvider: Send + Sync {
         project: &CargoProject,
         config: &RootChangesetConfig,
     ) -> Result<PathBuf>;
+}
 
+pub trait AdditionalPackageDiscoverer: Send + Sync {
     /// # Errors
     ///
     /// Returns an error if additional package manifests cannot be read.

@@ -14,7 +14,7 @@ This action does **not** push commits or tags. You are responsible for pushing a
 | Input | Description | Default |
 |-------|-------------|---------|
 | `dry-run` | Preview without modifying files | `false` |
-| `convert` | Convert pre-release versions to stable | `false` |
+| `convert` | Convert inherited versions (`version.workspace = true`) to explicit | `false` |
 | `no-commit` | Skip creating a release commit | `false` |
 | `no-tags` | Skip creating git tags | `false` |
 | `keep-changesets` | Keep changeset files after release | `false` |

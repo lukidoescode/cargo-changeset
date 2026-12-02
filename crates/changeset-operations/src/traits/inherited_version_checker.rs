@@ -88,7 +88,7 @@ mod tests {
             .find_packages_with_inherited_versions(&packages)
             .expect("should succeed");
 
-        assert!(result.is_empty());
+        assert_eq!(result, Vec::<String>::new());
     }
 
     #[test]
