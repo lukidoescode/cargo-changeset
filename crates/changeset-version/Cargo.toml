@@ -5,7 +5,6 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-homepage.workspace = true
 authors.workspace = true
 description = "Version bumping logic for cargo-changeset"
 readme = "README.md"
@@ -16,4 +15,3 @@ categories = ["development-tools::cargo-plugins"]
 changeset-core = { workspace = true }
 semver = { workspace = true }
 thiserror = { workspace = true }
-toml = { workspace = true }
