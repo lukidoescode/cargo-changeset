@@ -1162,7 +1162,7 @@ members = ["crates/*"]
 
         let config = parse_cargo_root_config(dir.path(), CargoRootConfigType::Workspace)?;
 
-        assert!(config.additional_packages().is_empty());
+        assert_eq!(config.additional_packages(), []);
 
         Ok(())
     }
@@ -1305,7 +1305,7 @@ ignored-files = ["benches/**"]
 
         let config = parse_package_config(dir.path())?;
 
-        assert!(config.additional_package_dependencies().is_empty());
+        assert_eq!(config.additional_package_dependencies(), []);
 
         Ok(())
     }

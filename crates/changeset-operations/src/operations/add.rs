@@ -355,7 +355,7 @@ mod tests {
 
         let packages = collect_explicit_packages(&input);
 
-        assert!(packages.is_empty());
+        assert_eq!(packages, Vec::<String>::new());
     }
 
     #[test]
@@ -799,7 +799,7 @@ mod tests {
                 uncovered_dependents,
                 ..
             } => {
-                assert!(uncovered_dependents.is_empty());
+                assert_eq!(uncovered_dependents, Vec::<String>::new());
             }
             _ => panic!("Expected AddResult::Created"),
         }
@@ -1043,7 +1043,7 @@ mod tests {
                 uncovered_dependents,
                 ..
             } => {
-                assert!(uncovered_dependents.is_empty());
+                assert_eq!(uncovered_dependents, Vec::<String>::new());
             }
             _ => panic!("Expected AddResult::Created"),
         }

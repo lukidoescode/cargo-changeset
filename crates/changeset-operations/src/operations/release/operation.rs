@@ -813,7 +813,7 @@ mod tests {
         };
 
         assert_eq!(output.planned_releases().len(), 2);
-        assert!(output.unchanged_packages().is_empty());
+        assert_eq!(output.unchanged_packages(), &Vec::<String>::new());
 
         let crate_a = output
             .planned_releases()

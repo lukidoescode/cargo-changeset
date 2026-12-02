@@ -395,7 +395,7 @@ mod tests {
 
         match result.outcome() {
             VerifyOutcome::Success(verification_result) => {
-                assert!(verification_result.uncovered_packages().is_empty());
+                assert_eq!(verification_result.uncovered_packages(), &[]);
                 assert!(verification_result.covered_packages().contains("my-crate"));
             }
             other => panic!("Expected VerifyOutcome::Success, got {other:?}"),
@@ -427,7 +427,7 @@ mod tests {
 
         match result.outcome() {
             VerifyOutcome::Failed(verification_result) => {
-                assert!(!verification_result.uncovered_packages().is_empty());
+                assert_ne!(verification_result.uncovered_packages(), &[]);
             }
             other => panic!("Expected VerifyOutcome::Failed, got {other:?}"),
         }
@@ -506,7 +506,7 @@ mod tests {
 
         match result.outcome() {
             VerifyOutcome::Success(verification_result) => {
-                assert!(verification_result.uncovered_packages().is_empty());
+                assert_eq!(verification_result.uncovered_packages(), &[]);
                 assert!(verification_result.covered_packages().contains("my-crate"));
             }
             other => panic!("Expected VerifyOutcome::Success, got {other:?}"),
@@ -612,7 +612,7 @@ mod tests {
             VerifyOutcome::Success(verification_result) => {
                 assert!(verification_result.covered_packages().contains("core"));
                 assert!(verification_result.covered_packages().contains("app"));
-                assert!(verification_result.uncovered_packages().is_empty());
+                assert_eq!(verification_result.uncovered_packages(), &[]);
             }
             other => panic!("Expected VerifyOutcome::Success, got {other:?}"),
         }
@@ -655,7 +655,7 @@ mod tests {
         match result.outcome() {
             VerifyOutcome::Success(verification_result) => {
                 assert!(verification_result.covered_packages().contains("core"));
-                assert!(verification_result.uncovered_packages().is_empty());
+                assert_eq!(verification_result.uncovered_packages(), &[]);
             }
             other => panic!("Expected VerifyOutcome::Success, got {other:?}"),
         }
@@ -692,7 +692,7 @@ mod tests {
         match result.outcome() {
             VerifyOutcome::Success(verification_result) => {
                 assert!(verification_result.covered_packages().contains("solo"));
-                assert!(verification_result.uncovered_packages().is_empty());
+                assert_eq!(verification_result.uncovered_packages(), &[]);
             }
             other => panic!("Expected VerifyOutcome::Success, got {other:?}"),
         }
@@ -887,7 +887,7 @@ mod tests {
         assert!(result.is_dirty());
         match result.outcome() {
             VerifyOutcome::Failed(verification_result) => {
-                assert!(!verification_result.uncovered_packages().is_empty());
+                assert_ne!(verification_result.uncovered_packages(), &[]);
             }
             other => panic!("Expected VerifyOutcome::Failed, got {other:?}"),
         }
@@ -1073,7 +1073,10 @@ mod tests {
 
         match result.outcome() {
             VerifyOutcome::Success(verification_result) => {
-                assert!(verification_result.none_bump_violations().is_empty());
+                assert_eq!(
+                    verification_result.none_bump_violations(),
+                    &Vec::<String>::new()
+                );
                 assert!(verification_result.covered_packages().contains("my-crate"));
             }
             other => panic!("Expected VerifyOutcome::Success, got {other:?}"),
@@ -1178,7 +1181,7 @@ mod tests {
                         .covered_packages()
                         .contains("helm-chart")
                 );
-                assert!(verification_result.uncovered_packages().is_empty());
+                assert_eq!(verification_result.uncovered_packages(), &[]);
             }
             other => panic!("Expected VerifyOutcome::Success, got {other:?}"),
         }
@@ -1270,7 +1273,7 @@ mod tests {
                         .covered_packages()
                         .contains("helm-chart")
                 );
-                assert!(verification_result.uncovered_packages().is_empty());
+                assert_eq!(verification_result.uncovered_packages(), &[]);
             }
             other => panic!("Expected VerifyOutcome::Success, got {other:?}"),
         }
@@ -1431,7 +1434,10 @@ mod tests {
 
         match result.outcome() {
             VerifyOutcome::Success(verification_result) => {
-                assert!(verification_result.none_bump_violations().is_empty());
+                assert_eq!(
+                    verification_result.none_bump_violations(),
+                    &Vec::<String>::new()
+                );
                 assert!(verification_result.covered_packages().contains("my-crate"));
             }
             other => panic!("Expected VerifyOutcome::Success, got {other:?}"),

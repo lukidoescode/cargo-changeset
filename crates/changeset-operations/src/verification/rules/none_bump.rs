@@ -102,7 +102,7 @@ mod tests {
         let mut result = empty_result();
         rule.check(&context, &mut result)?;
 
-        assert!(result.none_bump_violations().is_empty());
+        assert_eq!(result.none_bump_violations(), &Vec::<String>::new());
         Ok(())
     }
 
@@ -132,7 +132,7 @@ mod tests {
         let mut result = empty_result();
         rule.check(&context, &mut result)?;
 
-        assert!(result.none_bump_violations().is_empty());
+        assert_eq!(result.none_bump_violations(), &Vec::<String>::new());
         Ok(())
     }
 }

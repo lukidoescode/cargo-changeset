@@ -338,7 +338,7 @@ mod tests {
 
             let unchanged = collect_unchanged_packages(&packages, &releases);
 
-            assert!(unchanged.is_empty());
+            assert_eq!(unchanged, Vec::<String>::new());
         }
 
         #[test]

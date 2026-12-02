@@ -231,14 +231,17 @@ mod tests {
             .execute(&loaded)
             .expect("StatusOperation failed for project with no changesets");
 
-        assert!(result.changesets().is_empty());
-        assert!(result.changeset_files().is_empty());
-        assert!(result.projected_releases().is_empty());
+        assert_eq!(result.changesets(), &[]);
+        assert_eq!(result.changeset_files(), &Vec::<PathBuf>::new());
+        assert_eq!(result.projected_releases(), &[]);
         assert!(result.bumps_by_package().is_empty());
         assert_eq!(result.unchanged_packages().len(), 1);
         assert_eq!(result.unchanged_packages()[0].name(), "my-crate");
-        assert!(result.packages_with_inherited_versions().is_empty());
-        assert!(result.unknown_packages().is_empty());
+        assert_eq!(
+            result.packages_with_inherited_versions(),
+            &Vec::<String>::new()
+        );
+        assert_eq!(result.unknown_packages(), &Vec::<String>::new());
     }
 
     #[test]
@@ -260,7 +263,7 @@ mod tests {
         assert_eq!(result.changeset_files().len(), 1);
         assert!(result.bumps_by_package().contains_key("my-crate"));
         assert_eq!(result.bumps_by_package()["my-crate"], vec![BumpType::Minor]);
-        assert!(result.unchanged_packages().is_empty());
+        assert_eq!(result.unchanged_packages(), &[]);
 
         assert_eq!(result.projected_releases().len(), 1);
         let release = &result.projected_releases()[0];
@@ -360,7 +363,7 @@ mod tests {
             .execute(&loaded)
             .expect("StatusOperation failed to collect unknown packages");
 
-        assert!(result.projected_releases().is_empty());
+        assert_eq!(result.projected_releases(), &[]);
         assert_eq!(
             result.unknown_packages(),
             &vec!["unknown-crate".to_string()]
@@ -437,7 +440,7 @@ mod tests {
 
         let result = operation.execute(&loaded).expect("StatusOperation failed");
 
-        assert!(result.consumed_prerelease_changesets().is_empty());
+        assert_eq!(result.consumed_prerelease_changesets(), &[]);
     }
 
     #[test]
@@ -457,8 +460,8 @@ mod tests {
 
         let result = operation.execute(&loaded).expect("StatusOperation failed");
 
-        assert!(result.changeset_files().is_empty());
-        assert!(result.changesets().is_empty());
+        assert_eq!(result.changeset_files(), &Vec::<PathBuf>::new());
+        assert_eq!(result.changesets(), &[]);
         assert_eq!(result.consumed_prerelease_changesets().len(), 1);
         assert_eq!(
             result.consumed_prerelease_changesets()[0].0,
@@ -535,7 +538,7 @@ mod tests {
 
         let result = operation.execute(&loaded).expect("StatusOperation failed");
 
-        assert!(result.changeset_files().is_empty());
+        assert_eq!(result.changeset_files(), &Vec::<PathBuf>::new());
         assert_eq!(result.consumed_prerelease_changesets().len(), 2);
 
         let versions: Vec<&str> = result
@@ -619,7 +622,7 @@ mod tests {
 
         let result = operation.execute(&loaded).expect("StatusOperation failed");
 
-        assert!(result.uncovered_dependents().is_empty());
+        assert_eq!(result.uncovered_dependents(), &[]);
     }
 
     #[test]
@@ -635,7 +638,7 @@ mod tests {
 
         let result = operation.execute(&loaded).expect("StatusOperation failed");
 
-        assert!(result.uncovered_dependents().is_empty());
+        assert_eq!(result.uncovered_dependents(), &[]);
     }
 
     #[test]
@@ -1015,7 +1018,7 @@ mod tests {
             .expect("helm-chart should be in projected releases");
         assert_eq!(*helm_release.new_version(), Version::new(2, 1, 0));
 
-        assert!(result.unchanged_packages().is_empty());
+        assert_eq!(result.unchanged_packages(), &[]);
     }
 
     #[test]
@@ -1031,6 +1034,6 @@ mod tests {
             .execute(&loaded)
             .expect("single-package should succeed without calling discover_additional_packages");
 
-        assert!(result.changesets().is_empty());
+        assert_eq!(result.changesets(), &[]);
     }
 }

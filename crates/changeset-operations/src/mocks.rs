@@ -2179,7 +2179,7 @@ mod tests {
         let listed = reader
             .list_changesets(&changeset_dir)
             .expect("list_changesets should succeed");
-        assert!(listed.is_empty());
+        assert_eq!(listed, Vec::<PathBuf>::new());
 
         let consumed = reader
             .list_consumed_changesets(&changeset_dir)
@@ -2213,7 +2213,7 @@ mod tests {
         let consumed = reader
             .list_consumed_changesets(&changeset_dir)
             .expect("list_consumed_changesets should succeed");
-        assert!(consumed.is_empty());
+        assert_eq!(consumed, Vec::<PathBuf>::new());
 
         let listed = reader
             .list_changesets(&changeset_dir)

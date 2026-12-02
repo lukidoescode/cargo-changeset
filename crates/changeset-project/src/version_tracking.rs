@@ -191,6 +191,6 @@ mod tests {
         let result = collect_version_tracking_info(&root_config, &package_configs);
 
         assert!(result.is_empty());
-        assert!(tracking_edges(&result).is_empty());
+        assert_eq!(tracking_edges(&result), []);
     }
 }

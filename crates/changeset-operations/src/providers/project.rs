@@ -90,7 +90,7 @@ mod tests {
         let provider = FileSystemProjectProvider::new();
 
         let packages = provider.discover_additional_packages(dir.path(), &config)?;
-        assert!(packages.is_empty());
+        assert_eq!(packages, []);
         Ok(())
     }
 

@@ -55,7 +55,7 @@ mod tests {
 
         let commit_info = repo.commit("Test commit message")?;
 
-        assert!(!commit_info.sha().is_empty());
+        assert_ne!(commit_info.sha(), "");
         assert_eq!(commit_info.message(), "Test commit message");
 
         let head = repo.inner.head()?.peel_to_commit()?;

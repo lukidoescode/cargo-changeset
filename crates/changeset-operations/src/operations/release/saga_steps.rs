@@ -1331,7 +1331,7 @@ mod tests {
                 (PathBuf::from(PKG_B_MANIFEST), expected_version),
             ]
         );
-        assert!(manifest_writer.restored_files().is_empty());
+        assert_eq!(manifest_writer.restored_files(), []);
 
         Ok(())
     }
@@ -1350,8 +1350,8 @@ mod tests {
         let result = SagaStep::execute(&step, &ctx, make_test_data())?;
         SagaStep::compensate(&step, &ctx, result)?;
 
-        assert!(manifest_writer.written_versions().is_empty());
-        assert!(manifest_writer.restored_files().is_empty());
+        assert_eq!(manifest_writer.written_versions(), []);
+        assert_eq!(manifest_writer.restored_files(), []);
 
         Ok(())
     }
@@ -1817,8 +1817,8 @@ mod tests {
         let result = SagaStep::execute(&step, &ctx, input)?;
 
         assert!(result.files_were_staged);
-        assert!(!result.staged_files.is_empty());
-        assert!(!git_provider.staged_files().is_empty());
+        assert_ne!(result.staged_files, Vec::<PathBuf>::new());
+        assert_ne!(git_provider.staged_files(), Vec::<PathBuf>::new());
 
         Ok(())
     }
