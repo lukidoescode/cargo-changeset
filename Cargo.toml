@@ -26,15 +26,15 @@ zero_version_behavior = "effective-minor"
 
 [workspace.dependencies]
 # Internal crates - versions managed independently in each crate
-changeset-core = { path = "crates/changeset-core", version = "0.0.4" }
-changeset-parse = { path = "crates/changeset-parse", version = "0.0.4" }
-changeset-git = { path = "crates/changeset-git", version = "0.0.4" }
-changeset-version = { path = "crates/changeset-version", version = "0.0.4" }
-changeset-project = { path = "crates/changeset-project", version = "0.1.4" }
-changeset-changelog = { path = "crates/changeset-changelog", version = "0.0.4" }
-changeset-operations = { path = "crates/changeset-operations", version = "0.2.1" }
-changeset-manifest = { path = "crates/changeset-manifest", version = "0.0.5" }
-changeset-saga = { path = "crates/changeset-saga", version = "0.0.2" }
+changeset-core = { path = "crates/changeset-core", version = "0.0.5" }
+changeset-parse = { path = "crates/changeset-parse", version = "0.0.5" }
+changeset-git = { path = "crates/changeset-git", version = "0.0.5" }
+changeset-version = { path = "crates/changeset-version", version = "0.0.5" }
+changeset-project = { path = "crates/changeset-project", version = "0.2.0" }
+changeset-changelog = { path = "crates/changeset-changelog", version = "0.1.0" }
+changeset-operations = { path = "crates/changeset-operations", version = "0.3.0" }
+changeset-manifest = { path = "crates/changeset-manifest", version = "0.0.6" }
+changeset-saga = { path = "crates/changeset-saga", version = "0.0.3" }
 
 # External dependencies
 indexmap = { version = "2.7.1", features = ["serde"] }

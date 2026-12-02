@@ -5,6 +5,67 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-12-02
+### Added
+
+- **cargo-changeset**: `release` and `release --dry-run` now list the crates whose inherited version is converted to an explicit one and the `workspace.package.version` that is removed
+- **changeset-operations**: Add `LoadedProject`, which discovers a project and loads its changeset configuration in one step
+- **changeset-operations**: Add `ProjectContext::for_project` to derive the init prompt context from a discovered project
+- **changeset-operations**: Add `OperationError::FileRestoreFailed` and `OperationError::StepRollbackFailed`, which list every file a rollback could not restore as a `FileRestoreFailure`
+- **changeset-operations**: `ReleaseOutput::inherited_version_conversion` reports which crates have their inherited version converted to an explicit one and which workspace version is removed
+- **changeset-changelog**: Add `ComparisonUrlFormatter`, implemented by `RepositoryInfo` for detected forges and by `TemplateComparisonUrl` for custom URL templates, and `ChangelogConfig::comparison_url_formatter` to pick between them from the configured template
+
+### Changed
+
+- **cargo-changeset**: Discover the project only once per `manage` and `additional-packages` invocation
+- **cargo-changeset**: Discover the project only once per `add`, `verify`, `status`, `release`, and `init` invocation
+- **cargo-changeset**: Internal architectural changes
+- **cargo-changeset**: Internal architectural changes
+- **cargo-changeset**: Internal architectural changes
+- **cargo-changeset**: Internal architectural changes
+- **changeset-project**: Update `changeset-changelog` to the release that adds comparison URL formatters; no API or behavior changes in this crate
+- **changeset-project**: Require the new major version of `changeset-changelog`, whose `ChangelogConfig`, `ChangelogLocation` and `ComparisonLinksSetting` types appear in this crate's configuration API
+- **changeset-project**: Internal architectural changes
+- **changeset-manifest**: Internal architectural changes
+- **changeset-operations**: Split `InitOperation` by the collaborators each step needs: `InitOperation::new` now takes the manifest writer and only offers `execute_plan`, the new `InitDirectoryOperation` creates the changeset directory without writing configuration (replacing `execute_simple`), and the new `InteractiveInitPlanner` builds an `InitPlan` with interactive prompts (replacing `prepare`); `with_manifest_writer`, `with_interaction_provider`, `execute`, and `execute_simple_plan` are removed
+- **changeset-operations**: `ReleaseOperation` now requires its changeset IO to implement `FileSnapshotIO`, which also replaces `LockfileUpdater::read_lockfile`, `restore_lockfile`, and `remove_lockfile`; `OperationError::LockfileRead` and `LockfileWrite` are replaced by `FileSnapshotRead` and `FileSnapshotRestore`
+- **changeset-operations**: Split `ProjectProvider` into `ProjectLoader`, `ChangesetDirectoryProvider`, and `AdditionalPackageDiscoverer` so operations and implementors depend only on what they use
+- **changeset-operations**: Prerelease, graduation, additional-package, and version-tracking dependency operations no longer take a project provider and accept a `LoadedProject` instead of a start path
+- **changeset-operations**: Internal architectural changes
+- **changeset-operations**: Internal architectural changes
+- **changeset-operations**: `AddOperation`, `StatusOperation`, `VerifyOperation`, `ReleaseOperation`, and `InitOperation` now take a `LoadedProject` instead of a start path; `InitOperation::prepare_simple` is replaced by `InitPlan::build`
+- **changeset-operations**: `ChangelogWriter::write_release` now takes the comparison URL instead of repository info and a previous version
+- **changeset-operations**: `FullManifestWriter` now also requires the new `FileSnapshotIO` trait
+- **changeset-version**: Mark `bump_version` as `#[must_use]` so ignoring the bumped version produces a warning
+- **changeset-git**: Internal architectural changes
+- **changeset-saga**: Internal architectural changes
+- **changeset-parse**: Internal architectural changes
+- **changeset-parse**: Internal architectural changes
+- **changeset-core**: Internal architectural changes
+- **changeset-changelog**: Internal architectural changes
+- **changeset-changelog**: `Changelog::add_release` now takes the comparison URL instead of repository info and a previous version, so callers decide which tag names the link uses; `expand_comparison_template` is no longer public, use `ChangelogConfig::comparison_url_formatter` or `TemplateComparisonUrl` instead
+
+### Removed
+
+- **changeset-operations**: Remove `ChangesetWriter::restore_changeset` and `ChangesetWriter::restore_consumed_for_prerelease`, so implementors no longer need to provide them
+- **changeset-operations**: Remove `WorkspaceVersionManager::read_workspace_version`, so implementors no longer need to provide it
+- **changeset-version**: Drop the unused `toml` dependency
+
+### Fixed
+
+- **cargo-changeset**: Show the correct `crate-name@v1.0.0` example for the crate-prefixed tag format in interactive `init`
+- **cargo-changeset**: Fix `release` leaving already-updated `Cargo.toml` files behind when writing versions fails partway, and restore released manifests exactly as they were on rollback
+- **cargo-changeset**: Fix `release` reporting a successful rollback when restoring files failed; it now lists each step that could not be undone and every file it could not restore
+- **cargo-changeset**: Fix changelog comparison links pointing at `v<version>` tags when releases are tagged `<crate>@v<version>`
+- **cargo-changeset**: Fix `comparison-links-template` being ignored; comparison links now follow the configured template, including for self-hosted forges
+- **cargo-changeset**: Fix a rolled-back `release` leaving `Cargo.lock` modified or newly created and the consumed changeset files deleted or changed
+- **cargo-changeset**: Fix `release --convert` removing `workspace.package.version` while crates without pending changes still inherited it, and restore every converted `Cargo.toml` exactly as it was when the release is rolled back
+- **changeset-operations**: Rolling back a failed release now restores `Cargo.lock`, deleted changeset files, and changesets whose prerelease consumption was cleared during graduation exactly as they were, and removes a `Cargo.lock` the release created
+- **changeset-operations**: Honor `comparison-links-template` when generating changelog comparison links
+- **changeset-operations**: Converting inherited versions now rewrites every crate that inherits `workspace.package.version` before removing it, and rolling back a failed release, including a conversion that fails partway, restores every converted manifest byte for byte
+- **changeset-operations**: Rolling back a release now restores every released manifest byte for byte, including the manifests already written when writing versions fails partway
+- **changeset-operations**: Changelog comparison links now use the same tag names as the tags created during release
+
 ## [0.2.1] - 2026-05-03
 ### Added
 
@@ -234,3 +295,5 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 [0.2.0]: https://github.com/lukidoescode/cargo-changeset/compare/v0.1.5...v0.2.0
 
 [0.2.1]: https://github.com/lukidoescode/cargo-changeset/compare/v0.2.0...v0.2.1
+
+[0.3.0]: https://github.com/lukidoescode/cargo-changeset/compare/v0.2.1...v0.3.0

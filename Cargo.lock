@@ -140,7 +140,7 @@ checksum = "5d20789868f4b01b2f2caec9f5c4e0213b41e3e5702a50157d699ae31ced2fcb"
 
 [[package]]
 name = "cargo-changeset"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "assert_cmd",
  "changeset-core",
@@ -195,7 +195,7 @@ dependencies = [
 
 [[package]]
 name = "changeset-changelog"
-version = "0.0.4"
+version = "0.1.0"
 dependencies = [
  "changeset-core",
  "chrono",
@@ -210,7 +210,7 @@ dependencies = [
 
 [[package]]
 name = "changeset-core"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "clap",
  "gset",
@@ -223,7 +223,7 @@ dependencies = [
 
 [[package]]
 name = "changeset-git"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "anyhow",
  "dunce",
@@ -235,7 +235,7 @@ dependencies = [
 
 [[package]]
 name = "changeset-manifest"
-version = "0.0.5"
+version = "0.0.6"
 dependencies = [
  "changeset-core",
  "jsonc-parser",
@@ -248,7 +248,7 @@ dependencies = [
 
 [[package]]
 name = "changeset-operations"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "changeset-changelog",
@@ -278,7 +278,7 @@ dependencies = [
 
 [[package]]
 name = "changeset-parse"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "changeset-core",
  "indexmap 2.13.0",
@@ -290,7 +290,7 @@ dependencies = [
 
 [[package]]
 name = "changeset-project"
-version = "0.1.4"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "changeset-changelog",
@@ -310,7 +310,7 @@ dependencies = [
 
 [[package]]
 name = "changeset-saga"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "anyhow",
  "thiserror",
@@ -327,7 +327,7 @@ dependencies = [
 
 [[package]]
 name = "changeset-version"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "changeset-core",
  "semver",
