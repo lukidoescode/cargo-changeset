@@ -3,10 +3,6 @@ FROM rust:1-alpine AS builder
 RUN apk add --no-cache \
     musl-dev \
     pkgconfig \
-    openssl-dev \
-    openssl-libs-static \
-    libssh2-dev \
-    libssh2-static \
     zlib-dev \
     zlib-static \
     cmake \
@@ -15,8 +11,6 @@ RUN apk add --no-cache \
     g++ \
     perl \
     linux-headers
-
-ENV OPENSSL_STATIC=1
 
 WORKDIR /build
 COPY Cargo.toml Cargo.lock ./

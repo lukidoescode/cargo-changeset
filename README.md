@@ -332,6 +332,20 @@ Manage the graduation queue for promoting 0.x crates to 1.0.0, stored in `.chang
 | `--remove <CRATE>` | Remove a crate from the queue (repeatable) |
 | `-l, --list` | List crates marked for graduation |
 
+### `cargo changeset additional-packages`
+
+Manage [non-Rust package](#additional-packages) declarations in `Cargo.toml`. Requires a Cargo workspace. Without flags, each subcommand prompts interactively.
+
+| Subcommand | Description |
+|------------|-------------|
+| `add` | Declare a package. Flags: `--name`, `--path`, `--influence <GLOB>` (repeatable), `--manifest-file`, `--manifest-format`, `--version-field-path` |
+| `remove --name <NAME>` | Remove a declaration |
+| `edit --name <NAME>` | Change a declaration; takes the same flags as `add` (`--influence` replaces all existing globs) |
+| `list` | List all declarations |
+| `dependencies add` | Track a dependency's version in a manifest. Flags: `--package`, `--dependency`, `--manifest-file`, `--manifest-format` (detected from the extension if omitted), `--version-field-path` |
+| `dependencies remove` | Stop tracking a dependency. Flags: `--package`, `--dependency` |
+| `dependencies list` | List tracked dependencies. Flag: `--package` |
+
 ## Configuration
 
 Configuration is stored in `Cargo.toml` under `[workspace.metadata.changeset]` for workspaces or `[package.metadata.changeset]` for single-crate projects. All keys use kebab-case. Running `cargo changeset init` writes these values for you.
@@ -368,6 +382,49 @@ none-bump-behavior = "promote-to-patch"
 | `comparison-links-template` | string | _(auto-detected)_ | Custom comparison URL template. `{repository}` is `<owner>/<repo>` from the `origin` remote, `{base}` and `{target}` are the release tags; overrides forge detection and also works for self-hosted hosts; ignored when `comparison-links = "disabled"` |
 | `dependency-bump-changelog-template` | string | ``"Updated dependency `{dependency}` to v{version}"`` | Template for auto-generated dependency bump changelog entries |
 | `ignored-files` | array | `[]` | Glob patterns for files to ignore in change detection |
+| `additional-packages` | array of tables | `[]` | Non-Rust packages versioned alongside crates (workspaces only) — see [Additional Packages](#additional-packages) |
+
+### Additional Packages
+
+Some releases include artifacts that are not Cargo crates, such as a Helm chart, an npm package, or a Docker configuration. Declare them as additional packages, and they take part in `add`, `status`, `verify`, and `release` like any crate: they can be selected in a changeset, receive a version bump, and have their version field written into a manifest file. Additional packages require a Cargo workspace.
+
+Declare each package under `[[workspace.metadata.changeset.additional-packages]]`:
+
+```toml
+[[workspace.metadata.changeset.additional-packages]]
+name = "my-helm-chart"
+path = "charts/my-chart"
+influence = ["charts/my-chart/**"]
+
+[workspace.metadata.changeset.additional-packages.manifest]
+file-path = "charts/my-chart/Chart.yaml"
+format = "yaml"
+version-field-path = "version"
+
+[[workspace.metadata.changeset.additional-packages.dependencies]]
+dependency-name = "my-service"
+
+[workspace.metadata.changeset.additional-packages.dependencies.version-tracking-manifest]
+file-path = "charts/my-chart/Chart.yaml"
+format = "yaml"
+version-field-path = "appVersion"
+```
+
+| Field | Description |
+|-------|-------------|
+| `name` | Package name used in changesets; `additional-packages add` rejects names that collide with a crate or another additional package, so keep names unique when editing `Cargo.toml` by hand |
+| `path` | Package directory, relative to the workspace root |
+| `influence` | Glob patterns matched against changed file paths relative to the workspace root; `verify` requires changeset coverage when a changed file matches one. Files inside a crate's directory belong to that crate and are never matched |
+| `manifest.file-path` | File holding the package version |
+| `manifest.format` | `toml`, `yaml`, or `json` |
+| `manifest.version-field-path` | Dot-separated path to the version field, e.g. `version` or `package.version` |
+| `dependencies` | Optional list of version-tracking dependencies (see below) |
+
+A version-tracking dependency copies the released version of another workspace package (`dependency-name`, a crate or an additional package) into a field of a manifest file, described by `file-path`, `format`, and `version-field-path` under `version-tracking-manifest`. When the tracked package is released, the dependent additional package is bumped automatically with a `patch` release, unless the dependent already has its own changeset in that release, in which case the changeset's bump is used. The bump also propagates transitively to further dependents.
+
+The reverse also works: a crate can track an additional package's version by declaring `[[package.metadata.changeset.additional-package-dependencies]]` in its own `Cargo.toml`, with the same `dependency-name` and `version-tracking-manifest` fields. Unknown, duplicate, and circular tracking declarations are rejected.
+
+Use `cargo changeset additional-packages` to manage these entries without editing `Cargo.toml` by hand.
 
 ### Changeset File Format
 

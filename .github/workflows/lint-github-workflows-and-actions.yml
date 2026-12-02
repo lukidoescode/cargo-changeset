@@ -33,6 +33,19 @@ jobs:
         run: ${{ steps.get_actionlint.outputs.executable }} -color  # zizmor: ignore[template-injection]
         shell: bash
 
+  test-dispatch-script:
+    name: Test release dispatch script
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Run dispatch-publish.sh tests
+        run: bash .github/workflows/scripts/test-dispatch-publish.sh
+
   zizmor:
     name: Security audit workflows and actions (zizmor)
     runs-on: ubuntu-latest
