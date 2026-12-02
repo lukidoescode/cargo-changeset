@@ -1,9 +1,28 @@
 #!/usr/bin/env bash
-# Dispatches publish (and for the CLI crate: dist + docker) workflows for each
-# tag pointing at HEAD, in workspace dependency order. A 60-second pause is
-# inserted between depth tiers so crates.io has time to index each tier before
+# Dispatches the publish workflow for each tag pointing at HEAD, in workspace
+# dependency order. The cargo-changeset tag additionally dispatches the dist
+# (prebuilt binaries) and docker workflows. A 60-second pause is inserted
+# between depth tiers so crates.io has time to index each tier before
 # dependents are published.
+#
+# A failed dispatch does not stop the remaining ones. Failures are summarised
+# at the end and make the script exit non-zero.
 set -euo pipefail
+
+: "${GITHUB_REPOSITORY:?GITHUB_REPOSITORY must be set}"
+
+failures=()
+
+dispatch() {
+  local workflow=$1
+  local tag=$2
+
+  echo "Dispatching $workflow for $tag"
+  if ! gh workflow run "$workflow" --repo "$GITHUB_REPOSITORY" --ref "refs/tags/$tag"; then
+    echo "::error::Failed to dispatch $workflow for $tag"
+    failures+=("$workflow for $tag")
+  fi
+}
 
 tags=$(git tag --points-at HEAD)
 
@@ -30,7 +49,7 @@ for _ in range(len(names)):
             if depths[n] <= depths[d]:
                 depths[n] = depths[d] + 1
 
-for name in sorted(names, key=lambda n: depths[n]):
+for name in sorted(names, key=lambda n: (depths[n], n)):
     print(depths[name], name)
 ")
 
@@ -46,12 +65,22 @@ while IFS=" " read -r depth crate; do
   fi
   current_depth=$depth
 
-  echo "Dispatching publish for $tag (depth=$depth)"
-  gh workflow run publish.yml --repo "$GITHUB_REPOSITORY" --ref "refs/tags/$tag"
+  echo "Processing $tag (depth=$depth)"
+  dispatch publish.yml "$tag"
 
   if [ "$crate" = "cargo-changeset" ]; then
-    echo "Dispatching docker for $tag (depth=$depth)"
-    gh workflow run docker.yml --repo "$GITHUB_REPOSITORY" --ref "refs/tags/$tag"
+    dispatch dist.yml "$tag"
+    dispatch docker.yml "$tag"
   fi
 
 done <<< "$depth_order"
+
+if [ "${#failures[@]}" -gt 0 ]; then
+  echo "::error::${#failures[@]} workflow dispatch(es) failed:"
+  for failure in "${failures[@]}"; do
+    echo "  - $failure"
+  done
+  exit 1
+fi
+
+echo "All workflow dispatches succeeded."
